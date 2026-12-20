@@ -1,0 +1,286 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: FrostLink – Intelligent Winter Relief & Resource Distribution Network (API Gateway + Lambda + DynamoDB + S3 + Cognito + SNS + EventBridge)
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: prod
+    AllowedValues: [dev, staging, prod]
+  BedrockModelId:
+    Type: String
+    Default: anthropic.claude-3-haiku-20240307-v1:0
+
+Globals:
+  Function:
+    Timeout: 29
+    MemorySize: 512
+    Runtime: python3.12
+    Environment:
+      Variables:
+        DEMO_MODE: "false"
+        APP_ENV: !Ref EnvironmentName
+        DYNAMODB_TABLE_PREFIX: !Sub "frostlink-${EnvironmentName}"
+        S3_EVIDENCE_BUCKET: !Ref DeliveryEvidenceBucket
+        S3_DONATION_BUCKET: !Ref DonationImagesBucket
+        COGNITO_USER_POOL_ID: !Ref FrostLinkUserPool
+        COGNITO_APP_CLIENT_ID: !Ref FrostLinkUserPoolClient
+        BEDROCK_MODEL_ID: !Ref BedrockModelId
+        SNS_ALERT_TOPIC_ARN: !Ref FrostLinkAlertTopic
+
+Resources:
+  # --- Cognito Authentication ---
+  FrostLinkUserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub "frostlink-users-${EnvironmentName}"
+      AutoVerifiedAttributes: [email]
+      UsernameAttributes: [email]
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 8
+          RequireLowercase: true
+          RequireUppercase: true
+          RequireNumbers: true
+
+  FrostLinkUserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: !Sub "frostlink-web-${EnvironmentName}"
+      UserPoolId: !Ref FrostLinkUserPool
+      GenerateSecret: false
+      ExplicitAuthFlows:
+        - ALLOW_USER_SRP_AUTH
+        - ALLOW_USER_PASSWORD_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+
+  # --- Restricted S3 Buckets ---
+  DeliveryEvidenceBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "frostlink-evidence-${EnvironmentName}-${AWS::AccountId}"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+  DonationImagesBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "frostlink-donations-${EnvironmentName}-${AWS::AccountId}"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+
+  # --- SNS Alerts ---
+  FrostLinkAlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "frostlink-alerts-${EnvironmentName}"
+
+  # --- Core DynamoDB Tables ---
+  UsersTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "frostlink-${EnvironmentName}-Users"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: user_id, AttributeType: S }
+        - { AttributeName: email, AttributeType: S }
+      KeySchema:
+        - { AttributeName: user_id, KeyType: HASH }
+      GlobalSecondaryIndexes:
+        - IndexName: email-index
+          KeySchema: [{ AttributeName: email, KeyType: HASH }]
+          Projection: { ProjectionType: ALL }
+
+  OrganisationsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "frostlink-${EnvironmentName}-Organisations"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: org_id, AttributeType: S }
+        - { AttributeName: area_code, AttributeType: S }
+      KeySchema:
+        - { AttributeName: org_id, KeyType: HASH }
+      GlobalSecondaryIndexes:
+        - IndexName: area-index
+          KeySchema: [{ AttributeName: area_code, KeyType: HASH }]
+          Projection: { ProjectionType: ALL }
+
+  DonationsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "frostlink-${EnvironmentName}-Donations"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: donation_id, AttributeType: S }
+        - { AttributeName: donor_id, AttributeType: S }
+      KeySchema:
+        - { AttributeName: donation_id, KeyType: HASH }
+      GlobalSecondaryIndexes:
+        - IndexName: donor-index
+          KeySchema: [{ AttributeName: donor_id, KeyType: HASH }]
+          Projection: { ProjectionType: ALL }
+
+  InventoryTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "frostlink-${EnvironmentName}-Inventory"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: inventory_id, AttributeType: S }
+        - { AttributeName: org_id, AttributeType: S }
+        - { AttributeName: category, AttributeType: S }
+      KeySchema:
+        - { AttributeName: inventory_id, KeyType: HASH }
+      GlobalSecondaryIndexes:
+        - IndexName: org-category-index
+          KeySchema:
+            - { AttributeName: org_id, KeyType: HASH }
+            - { AttributeName: category, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+
+  ReliefRequestsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "frostlink-${EnvironmentName}-ReliefRequests"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: request_id, AttributeType: S }
+        - { AttributeName: status, AttributeType: S }
+        - { AttributeName: urgency_score, AttributeType: N }
+      KeySchema:
+        - { AttributeName: request_id, KeyType: HASH }
+      GlobalSecondaryIndexes:
+        - IndexName: status-urgency-index
+          KeySchema:
+            - { AttributeName: status, KeyType: HASH }
+            - { AttributeName: urgency_score, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+
+  AllocationsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "frostlink-${EnvironmentName}-Allocations"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: allocation_id, AttributeType: S }
+      KeySchema:
+        - { AttributeName: allocation_id, KeyType: HASH }
+
+  ResourceTransfersTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "frostlink-${EnvironmentName}-ResourceTransfers"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: transfer_id, AttributeType: S }
+      KeySchema:
+        - { AttributeName: transfer_id, KeyType: HASH }
+
+  DeliveriesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "frostlink-${EnvironmentName}-Deliveries"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: delivery_id, AttributeType: S }
+      KeySchema:
+        - { AttributeName: delivery_id, KeyType: HASH }
+
+  QRVerificationTokensTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "frostlink-${EnvironmentName}-QRVerificationTokens"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: token_id, AttributeType: S }
+      KeySchema:
+        - { AttributeName: token_id, KeyType: HASH }
+      TimeToLiveSpecification:
+        AttributeName: expires_at_epoch
+        Enabled: true
+
+  AuditLogsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "frostlink-${EnvironmentName}-AuditLogs"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: log_id, AttributeType: S }
+      KeySchema:
+        - { AttributeName: log_id, KeyType: HASH }
+
+  # --- FastAPI Lambda + API Gateway ---
+  FrostLinkApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/
+      Handler: app.main.handler
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref UsersTable }
+        - DynamoDBCrudPolicy: { TableName: !Ref OrganisationsTable }
+        - DynamoDBCrudPolicy: { TableName: !Ref DonationsTable }
+        - DynamoDBCrudPolicy: { TableName: !Ref InventoryTable }
+        - DynamoDBCrudPolicy: { TableName: !Ref ReliefRequestsTable }
+        - DynamoDBCrudPolicy: { TableName: !Ref AllocationsTable }
+        - DynamoDBCrudPolicy: { TableName: !Ref ResourceTransfersTable }
+        - DynamoDBCrudPolicy: { TableName: !Ref DeliveriesTable }
+        - DynamoDBCrudPolicy: { TableName: !Ref QRVerificationTokensTable }
+        - DynamoDBCrudPolicy: { TableName: !Ref AuditLogsTable }
+        - S3CrudPolicy: { BucketName: !Ref DeliveryEvidenceBucket }
+        - S3CrudPolicy: { BucketName: !Ref DonationImagesBucket }
+        - SNSPublishMessagePolicy: { TopicName: !GetAtt FrostLinkAlertTopic.TopicName }
+        - Statement:
+            - Effect: Allow
+              Action:
+                - rekognition:DetectLabels
+                - bedrock:InvokeModel
+                - bedrock:Converse
+              Resource: "*"
+      Events:
+        ApiProxy:
+          Type: HttpApi
+          Properties:
+            Path: /{proxy+}
+            Method: ANY
+
+  # --- Scheduled EventBridge Inventory Expiry & Weather Check ---
+  ScheduledMonitorFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../
+      Handler: infrastructure.lambda_scheduled_checks.lambda_handler
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref InventoryTable }
+        - SNSPublishMessagePolicy: { TopicName: !GetAtt FrostLinkAlertTopic.TopicName }
+      Events:
+        HourlyCheck:
+          Type: Schedule
+          Properties:
+            Schedule: rate(6 hours)
+            Description: Periodic inventory expiry scan and Open-Meteo cold-wave alert check
+
+Outputs:
+  ApiEndpoint:
+    Description: API Gateway HTTP Endpoint
+    Value: !Sub "https://${ServerlessHttpApi}.execute-api.${AWS::Region}.amazonaws.com"
+  UserPoolId:
+    Value: !Ref FrostLinkUserPool
+  EvidenceBucket:
+    Value: !Ref DeliveryEvidenceBucket
+  AlertTopicArn:
+    Value: !Ref FrostLinkAlertTopic
