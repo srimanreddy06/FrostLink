@@ -61,8 +61,10 @@ def test_postgres_url_normalization():
 
 
 def test_invalid_database_url_does_not_crash_app_or_health(monkeypatch):
+    import os
     from app.config import database as db_mod
 
+    prev_db = os.environ.get("DATABASE_URL", "")
     monkeypatch.setenv("DATABASE_URL", "not-a-valid-db-url")
     monkeypatch.setenv("VERCEL", "1")
     get_settings.cache_clear()
@@ -79,7 +81,7 @@ def test_invalid_database_url_does_not_crash_app_or_health(monkeypatch):
             assert body["database_connected"] is False
             assert "not-a-valid-db-url" not in (body["database_error"] or "")
     finally:
-        monkeypatch.delenv("DATABASE_URL", raising=False)
+        monkeypatch.setenv("DATABASE_URL", prev_db)
         monkeypatch.delenv("VERCEL", raising=False)
         get_settings.cache_clear()
         db_mod.init_database_engine()
