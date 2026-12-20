@@ -20,7 +20,7 @@ FrostLink runs completely on **Vercel** (React Vite frontend + FastAPI Python Se
 | `JWT_REFRESH_SECRET_KEY` | Yes | 32+ char random secret for refresh JWTs |
 | `QR_TOKEN_SECRET` | Yes | 32+ char random HMAC secret for QR delivery tokens |
 | `GEMINI_API_KEY` | Yes | Google Gemini API key |
-| `GEMINI_MODEL` | `gemini-2.5-flash` | Configurable Gemini multimodal model |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Configurable Gemini multimodal model |
 | `CLOUDINARY_CLOUD_NAME` | Yes | Cloudinary cloud name |
 | `CLOUDINARY_API_KEY` | Yes | Cloudinary API key |
 | `CLOUDINARY_API_SECRET` | Yes | Cloudinary API secret |

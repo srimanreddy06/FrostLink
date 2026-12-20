@@ -334,7 +334,7 @@ class AIRecommendation(Base):
     summary = Column(Text, nullable=False)
     explanation = Column(Text, nullable=False)
     confidence = Column(Float, default=0.88, nullable=False)
-    model_used = Column(String(80), default="gemini-2.5-flash", nullable=False)
+    model_used = Column(String(80), default="gemini-3.5-flash-lite", nullable=False)
     status = Column(String(24), default="pending", nullable=False)
     reviewed_by = Column(String(32), nullable=True)
     created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
