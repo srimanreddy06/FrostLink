@@ -6,23 +6,12 @@ import hashlib
 import hmac
 import io
 import json
+from typing import Any, Dict, Optional
 import uuid
 import qrcode
-from sqlalchemy.orm import Session
 
 from app.config.settings import get_settings
-from app.models.entities import (
-    Allocation,
-    Delivery,
-    Donation,
-    Inventory,
-    Organisation,
-    QRVerificationToken,
-    ReliefRequest,
-    ResourceTransfer,
-    User,
-    Volunteer,
-)
+from app.repositories.base import FrostLinkStore
 from app.services.audit_service import create_notification, record_audit_log
 
 
@@ -37,23 +26,23 @@ def _hash_payload(raw_payload: str) -> str:
 
 
 def generate_delivery_qr(
-    db: Session,
+    store: FrostLinkStore,
     *,
-    delivery: Delivery,
+    delivery: Dict[str, Any],
     step_type: str,
-    issued_by: User,
-) -> dict:
+    issued_by: Dict[str, Any],
+) -> Dict[str, Any]:
     """Generate a server-signed, expiring QR verification token and base64 PNG."""
     settings = get_settings()
     now = datetime.now(timezone.utc)
     expires_at = now + timedelta(hours=settings.qr_token_ttl_hours)
     exp_ts = int(expires_at.timestamp())
     token_id = f"QRT-{uuid.uuid4().hex[:10].upper()}"
-    sig = _sign_token(token_id, delivery.delivery_id, step_type, exp_ts)
+    sig = _sign_token(token_id, delivery["delivery_id"], step_type, exp_ts)
 
     payload_obj = {
         "token_id": token_id,
-        "delivery_id": delivery.delivery_id,
+        "delivery_id": delivery["delivery_id"],
         "step": step_type,
         "exp": exp_ts,
         "sig": sig,
@@ -61,17 +50,19 @@ def generate_delivery_qr(
     qr_payload = json.dumps(payload_obj, separators=(",", ":"))
     token_hash = _hash_payload(qr_payload)
 
-    token_row = QRVerificationToken(
-        token_id=token_id,
-        delivery_id=delivery.delivery_id,
-        token_hash=token_hash,
-        qr_payload=qr_payload,
-        step_type=step_type,
-        issued_by=issued_by.user_id,
-        expires_at=expires_at,
-        is_used=False,
+    store.create_qr_token(
+        {
+            "token_id": token_id,
+            "delivery_id": delivery["delivery_id"],
+            "token_hash": token_hash,
+            "qr_payload": qr_payload,
+            "step_type": step_type,
+            "issued_by": issued_by["user_id"],
+            "expires_at": expires_at.isoformat(),
+            "expires_at_epoch": exp_ts,
+            "is_used": False,
+        }
     )
-    db.add(token_row)
 
     img = qrcode.make(qr_payload)
     buf = io.BytesIO()
@@ -79,18 +70,17 @@ def generate_delivery_qr(
     qr_b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
 
     record_audit_log(
-        db,
+        store,
         actor=issued_by,
         action="QR_TOKEN_GENERATED",
         entity_type="Delivery",
-        entity_id=delivery.delivery_id,
+        entity_id=delivery["delivery_id"],
         details={"token_id": token_id, "step_type": step_type},
     )
-    db.commit()
 
     return {
         "token_id": token_id,
-        "delivery_id": delivery.delivery_id,
+        "delivery_id": delivery["delivery_id"],
         "step_type": step_type,
         "qr_payload": qr_payload,
         "qr_image_base64": f"data:image/png;base64,{qr_b64}",
@@ -99,13 +89,13 @@ def generate_delivery_qr(
 
 
 def verify_delivery_qr(
-    db: Session,
+    store: FrostLinkStore,
     *,
     qr_payload: str,
-    actor: User,
-    evidence_url: str | None = None,
-    notes: str | None = None,
-) -> dict:
+    actor: Dict[str, Any],
+    evidence_url: Optional[str] = None,
+    notes: Optional[str] = None,
+) -> Dict[str, Any]:
     """Validate signature, expiry, single-use replay guard, and reconcile inventory/delivery state."""
     try:
         parsed = json.loads(qr_payload)
@@ -125,182 +115,160 @@ def verify_delivery_qr(
     if now.timestamp() > exp_ts:
         raise ValueError("QR verification token has expired.")
 
-    token_row = db.query(QRVerificationToken).filter(QRVerificationToken.token_id == token_id).first()
+    token_row = store.get_qr_token(token_id)
     if not token_row:
         raise ValueError("QR token record does not exist on server.")
-    if token_row.is_used:
+    if token_row.get("is_used"):
         raise ValueError("Duplicate confirmation blocked: this QR token has already been used.")
 
-    delivery = db.query(Delivery).filter(Delivery.delivery_id == delivery_id).first()
+    delivery = store.get_delivery(delivery_id)
     if not delivery:
         raise ValueError(f"Delivery {delivery_id} not found.")
 
-    # Enforce role boundaries
-    if step_type == "delivery" and actor.role not in ("ngo", "beneficiary", "volunteer", "admin"):
+    if step_type == "delivery" and actor["role"] not in ("ngo", "beneficiary", "volunteer", "admin"):
         raise PermissionError("User role not authorized to confirm delivery.")
 
-    # Mark token consumed atomically
-    updated = (
-        db.query(QRVerificationToken)
-        .filter(QRVerificationToken.token_id == token_id, QRVerificationToken.is_used == False)  # noqa: E712
-        .update(
-            {
-                QRVerificationToken.is_used: True,
-                QRVerificationToken.used_at: now,
-                QRVerificationToken.used_by: actor.user_id,
-            },
-            synchronize_session=False,
-        )
-    )
-    if updated != 1:
-        db.rollback()
-        raise ValueError("Duplicate confirmation blocked by concurrent verification guard.")
+    # Atomic single-use token consumption
+    store.consume_qr_token_atomic(token_id, now.isoformat(), actor["user_id"])
 
-    step_status_map = {
-        "pickup": "Picked Up",
-        "dispatch": "In Transit",
-        "delivery": "Delivered",
-    }
+    step_status_map = {"pickup": "Picked Up", "dispatch": "In Transit", "delivery": "Delivered"}
     new_status = step_status_map.get(step_type, "Delivered")
-    delivery.status = new_status
-    if evidence_url:
-        delivery.evidence_url = evidence_url
-    if notes:
-        delivery.notes = notes
-    if step_type == "delivery":
-        delivery.beneficiary_confirmed = True
-
-    timeline = list(delivery.timeline or [])
+    timeline = list(delivery.get("timeline") or [])
     timeline.append(
         {
             "event": f"QR Verified ({step_type.title()})",
             "status": new_status,
             "timestamp": now.isoformat(),
-            "actor_role": actor.role,
+            "actor_role": actor["role"],
             "note": notes or f"Verified via QR token {token_id}",
         }
     )
-    delivery.timeline = timeline
 
-    # Reconcile downstream entities on final delivery confirmation
+    delivery_updates: Dict[str, Any] = {"status": new_status, "timeline": timeline}
+    if evidence_url:
+        delivery_updates["evidence_url"] = evidence_url
+    if notes:
+        delivery_updates["notes"] = notes
+    if step_type == "delivery":
+        delivery_updates["beneficiary_confirmed"] = True
+
+    store.update_delivery(delivery_id, delivery_updates)
+
     if new_status == "Delivered":
-        if delivery.volunteer_id:
-            vol = db.query(Volunteer).filter(Volunteer.volunteer_id == delivery.volunteer_id).first()
+        if delivery.get("volunteer_id"):
+            vol = store.get_volunteer(delivery["volunteer_id"])
             if vol:
-                vol.completed_deliveries += 1
-                vol.availability_status = "available"
+                store.update_volunteer(
+                    vol["volunteer_id"],
+                    {
+                        "completed_deliveries": int(vol.get("completed_deliveries", 0)) + 1,
+                        "availability_status": "available",
+                    },
+                )
 
-        if delivery.allocation_id:
-            alloc = db.query(Allocation).filter(Allocation.allocation_id == delivery.allocation_id).first()
-            if alloc and alloc.status != "Delivered":
-                alloc.status = "Delivered"
-                qty = alloc.approved_quantity or alloc.recommended_quantity
-                inv = db.query(Inventory).filter(Inventory.inventory_id == alloc.inventory_id).first()
-                if inv:
-                    inv.quantity_reserved = max(0, inv.quantity_reserved - qty)
-                    inv.quantity_total = max(0, inv.quantity_total - qty)
-                req = db.query(ReliefRequest).filter(ReliefRequest.request_id == alloc.request_id).first()
+        if delivery.get("allocation_id"):
+            alloc = store.get_allocation(delivery["allocation_id"])
+            if alloc and alloc.get("status") != "Delivered":
+                store.update_allocation(alloc["allocation_id"], {"status": "Delivered"})
+                qty = int(alloc.get("approved_quantity") or alloc.get("recommended_quantity") or 0)
+                store.consume_reserved_inventory_atomic(alloc["inventory_id"], qty)
+                req = store.get_request(alloc["request_id"])
                 if req:
-                    req.fulfilled_quantity += qty
-                    if req.fulfilled_quantity + req.available_supplies >= req.required_quantity:
-                        req.status = "Fulfilled"
-                    else:
-                        req.status = "Partially Fulfilled"
-
-        if delivery.transfer_id:
-            trf = db.query(ResourceTransfer).filter(ResourceTransfer.transfer_id == delivery.transfer_id).first()
-            if trf and trf.status != "Received":
-                trf.status = "Received"
-                src_inv = db.query(Inventory).filter(Inventory.inventory_id == trf.inventory_id).first()
-                if src_inv:
-                    src_inv.quantity_reserved = max(0, src_inv.quantity_reserved - trf.quantity)
-                    src_inv.quantity_total = max(0, src_inv.quantity_total - trf.quantity)
-
-                # Credit receiving NGO inventory
-                dest_inv = (
-                    db.query(Inventory)
-                    .filter(
-                        Inventory.org_id == trf.target_org_id,
-                        Inventory.category == trf.category,
-                        Inventory.status == "available",
+                    new_fulfilled = int(req.get("fulfilled_quantity", 0)) + qty
+                    new_req_status = (
+                        "Fulfilled"
+                        if (new_fulfilled + int(req.get("available_supplies", 0)) >= int(req["required_quantity"]))
+                        else "Partially Fulfilled"
                     )
-                    .first()
-                )
-                if dest_inv:
-                    dest_inv.quantity_total += trf.quantity
-                    dest_inv.quantity_available += trf.quantity
-                    dest_inv.version += 1
+                    store.update_request(
+                        req["request_id"],
+                        {"fulfilled_quantity": new_fulfilled, "status": new_req_status},
+                    )
+
+        if delivery.get("transfer_id"):
+            trf = store.get_transfer(delivery["transfer_id"])
+            if trf and trf.get("status") != "Received":
+                store.update_transfer(trf["transfer_id"], {"status": "Received"})
+                qty = int(trf["quantity"])
+                store.consume_reserved_inventory_atomic(trf["inventory_id"], qty)
+
+                dest_matches = [
+                    i
+                    for i in store.list_inventory(org_id=trf["target_org_id"], category=trf["category"], status="available")
+                ]
+                if dest_matches:
+                    store.credit_inventory_atomic(dest_matches[0]["inventory_id"], qty)
                 else:
-                    tgt_org = db.query(Organisation).filter(Organisation.org_id == trf.target_org_id).first()
-                    new_inv = Inventory(
-                        inventory_id=f"INV-{uuid.uuid4().hex[:6].upper()}",
-                        org_id=trf.target_org_id,
-                        item_name=f"Transferred {trf.category}",
-                        category=trf.category,
-                        quantity_total=trf.quantity,
-                        quantity_available=trf.quantity,
-                        quantity_reserved=0,
-                        safety_stock=tgt_org.safety_stock_units if tgt_org else 50,
-                        condition="New",
-                        status="available",
-                        is_demo=trf.is_demo,
+                    tgt_org = store.get_organisation(trf["target_org_id"])
+                    store.create_inventory(
+                        {
+                            "inventory_id": f"INV-{uuid.uuid4().hex[:6].upper()}",
+                            "org_id": trf["target_org_id"],
+                            "item_name": f"Transferred {trf['category']}",
+                            "category": trf["category"],
+                            "quantity_total": qty,
+                            "quantity_available": qty,
+                            "quantity_reserved": 0,
+                            "safety_stock": int(tgt_org["safety_stock_units"]) if tgt_org else 50,
+                            "condition": "New",
+                            "status": "available",
+                            "is_demo": bool(trf.get("is_demo", False)),
+                        }
                     )
-                    db.add(new_inv)
 
-                # Automatically reduce unmet demand on matching relief requests for target org
-                target_reqs = (
-                    db.query(ReliefRequest)
-                    .filter(
-                        ReliefRequest.org_id == trf.target_org_id,
-                        ReliefRequest.category == trf.category,
-                        ReliefRequest.status.in_(["Verified", "Partially Fulfilled", "Pending"]),
-                    )
-                    .order_by(ReliefRequest.urgency_score.desc())
-                    .all()
+                target_reqs = store.list_requests(
+                    org_id=trf["target_org_id"],
+                    category=trf["category"],
+                    status_in=["Verified", "Partially Fulfilled", "Pending"],
                 )
-                remaining_credit = trf.quantity
+                remaining_credit = qty
                 for req in target_reqs:
                     if remaining_credit <= 0:
                         break
-                    unmet = max(0, req.required_quantity - (req.available_supplies + req.fulfilled_quantity))
+                    covered = int(req.get("available_supplies", 0)) + int(req.get("fulfilled_quantity", 0))
+                    unmet = max(0, int(req["required_quantity"]) - covered)
                     if unmet > 0:
                         applied = min(unmet, remaining_credit)
-                        req.fulfilled_quantity += applied
+                        new_fulfilled = int(req.get("fulfilled_quantity", 0)) + applied
                         remaining_credit -= applied
-                        if req.fulfilled_quantity + req.available_supplies >= req.required_quantity:
-                            req.status = "Fulfilled"
-                        else:
-                            req.status = "Partially Fulfilled"
+                        new_req_status = (
+                            "Fulfilled"
+                            if (new_fulfilled + int(req.get("available_supplies", 0)) >= int(req["required_quantity"]))
+                            else "Partially Fulfilled"
+                        )
+                        store.update_request(
+                            req["request_id"],
+                            {"fulfilled_quantity": new_fulfilled, "status": new_req_status},
+                        )
 
-        if delivery.donation_id:
-            don = db.query(Donation).filter(Donation.donation_id == delivery.donation_id).first()
+        if delivery.get("donation_id"):
+            don = store.get_donation(delivery["donation_id"])
             if don:
-                don.status = "Delivered"
+                store.update_donation(don["donation_id"], {"status": "Delivered"})
                 create_notification(
-                    db,
-                    user_id=don.donor_id,
+                    store,
+                    user_id=don["donor_id"],
                     title="Donation Delivered",
-                    message=f"Your donation '{don.title}' ({don.quantity} {don.category}) has been verified and delivered.",
+                    message=f"Your donation '{don['title']}' ({don['quantity']} {don['category']}) has been verified and delivered.",
                     category="delivery",
                     severity="info",
-                    related_entity_id=delivery.delivery_id,
+                    related_entity_id=delivery_id,
                 )
 
     record_audit_log(
-        db,
+        store,
         actor=actor,
         action="QR_VERIFIED",
         entity_type="Delivery",
-        entity_id=delivery.delivery_id,
+        entity_id=delivery_id,
         details={"token_id": token_id, "step_type": step_type, "new_status": new_status},
     )
-    db.commit()
 
     return {
         "verified": True,
-        "delivery_id": delivery.delivery_id,
+        "delivery_id": delivery_id,
         "step_type": step_type,
         "new_delivery_status": new_status,
         "verified_at": now,
-        "message": f"QR verification succeeded. Delivery {delivery.delivery_id} is now '{new_status}'.",
+        "message": f"QR verification succeeded. Delivery {delivery_id} is now '{new_status}'.",
     }

@@ -44,6 +44,19 @@ class LoginRequest(BaseModel):
     password: str = Field(min_length=1)
 
 
+class RefreshTokenRequest(BaseModel):
+    refresh_token: str = Field(min_length=10)
+
+
+class PasswordResetRequest(BaseModel):
+    email: EmailStr
+
+
+class PasswordResetConfirm(BaseModel):
+    reset_token: str = Field(min_length=10)
+    new_password: str = Field(min_length=6, max_length=128)
+
+
 class UserProfile(BaseModel):
     user_id: str
     email: str
@@ -53,6 +66,8 @@ class UserProfile(BaseModel):
     org_name: Optional[str] = None
     area_code: Optional[str] = None
     phone: Optional[str] = None
+    profile_image_url: Optional[str] = None
+    verification_doc_url: Optional[str] = None
     is_active: bool
     is_verified: bool
     is_demo: bool
@@ -63,6 +78,7 @@ class UserProfile(BaseModel):
 
 class AuthResponse(BaseModel):
     access_token: str
+    refresh_token: Optional[str] = None
     token_type: str = "bearer"
     user: UserProfile
 
@@ -80,6 +96,7 @@ class OrganisationOut(BaseModel):
     capacity: int
     safety_stock_units: int
     verified: bool
+    verification_doc_url: Optional[str] = None
     transport_available: bool
     contact_email: Optional[str] = None
     is_demo: bool
@@ -132,6 +149,7 @@ class ImageClassifyResponse(BaseModel):
     confidence: float
     labels: List[Dict[str, Any]]
     adapter_mode: str
+    model_used: str
     note: str
 
 
@@ -413,6 +431,7 @@ class AssistantQueryResponse(BaseModel):
     answer: str
     data_points: Dict[str, Any]
     adapter_mode: str
+    model_used: str
     disclaimer: str
 
 

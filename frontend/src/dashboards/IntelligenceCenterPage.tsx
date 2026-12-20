@@ -140,7 +140,7 @@ export const IntelligenceCenterPage: React.FC = () => {
 
         {/* Grounded AI Relief Assistant */}
         <Panel
-          title="AI Relief Assistant (Amazon Bedrock)"
+          title="AI Relief Assistant (Google Gemini)"
           subtitle="Answers grounded strictly in live FrostLink inventory, requests, and expiry records."
         >
           <div className="mb-3 flex flex-wrap gap-1.5">

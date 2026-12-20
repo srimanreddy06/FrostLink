@@ -1,82 +1,81 @@
 """Administration, organisations, volunteers, complaints, audit logs, and demo reset endpoints."""
 
-from typing import List, Optional
+from datetime import datetime, timezone
+from typing import Any, Dict, List
 import uuid
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.orm import Session
 
-from app.config.database import get_db
 from app.config.settings import get_settings
 from app.middleware.security import get_current_user, require_roles
-from app.models.entities import AuditLog, Complaint, Organisation, User, Volunteer
+from app.repositories.base import FrostLinkStore
+from app.repositories.factory import get_store
 from app.schemas.schemas import (
     ComplaintCreate,
     ComplaintUpdate,
     OrganisationOut,
     OrganisationUpdate,
 )
-from app.services.audit_service import record_audit_log
-from app.services.seed_service import seed_demo_data
+from app.services.audit_service import create_notification, record_audit_log
 
 router = APIRouter(tags=["Administration & Directory"])
 
 
 @router.get("/organisations", response_model=List[OrganisationOut])
-def list_organisations(db: Session = Depends(get_db)):
+def list_organisations(store: FrostLinkStore = Depends(get_store)):
     """Public/authenticated directory of participating NGOs and shelters."""
-    return db.query(Organisation).order_by(Organisation.area_code.asc()).all()
+    return store.list_organisations()
 
 
 @router.patch("/organisations/{org_id}", response_model=OrganisationOut)
 def update_organisation(
     org_id: str,
     payload: OrganisationUpdate,
-    current_user: User = Depends(require_roles("ngo", "admin")),
-    db: Session = Depends(get_db),
+    current_user: Dict[str, Any] = Depends(require_roles("ngo", "admin")),
+    store: FrostLinkStore = Depends(get_store),
 ):
-    org = db.query(Organisation).filter(Organisation.org_id == org_id).first()
+    org = store.get_organisation(org_id)
     if not org:
         raise HTTPException(status_code=404, detail="Organisation not found.")
-    if current_user.role == "ngo" and current_user.org_id != org_id:
+    if current_user["role"] == "ngo" and current_user.get("org_id") != org_id:
         raise HTTPException(status_code=403, detail="NGOs can only edit their own organisation profile.")
-    if payload.verified is not None and current_user.role != "admin":
+    if payload.verified is not None and current_user["role"] != "admin":
         raise HTTPException(status_code=403, detail="Only system administrators can verify organisations.")
 
+    updates: Dict[str, Any] = {}
     for field in ("name", "address", "capacity", "safety_stock_units", "transport_available", "verified"):
         val = getattr(payload, field)
         if val is not None:
-            setattr(org, field, val)
+            updates[field] = val
 
+    updated = store.update_organisation(org_id, updates) or org
     record_audit_log(
-        db,
+        store,
         actor=current_user,
         action="ORGANISATION_UPDATED",
         entity_type="Organisation",
-        entity_id=org.org_id,
+        entity_id=org_id,
     )
-    db.commit()
-    db.refresh(org)
-    return org
+    return updated
 
 
 @router.get("/volunteers")
 def list_volunteers(
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    store: FrostLinkStore = Depends(get_store),
 ):
-    vols = db.query(Volunteer).all()
-    users = {u.user_id: u for u in db.query(User).filter(User.role == "volunteer").all()}
+    vols = store.list_volunteers()
+    users = {u["user_id"]: u for u in store.list_users() if u.get("role") == "volunteer"}
     return [
         {
-            "volunteer_id": v.volunteer_id,
-            "user_id": v.user_id,
-            "full_name": users[v.user_id].full_name if v.user_id in users else "Volunteer",
-            "org_id": v.org_id,
-            "area_code": v.area_code,
-            "vehicle_type": v.vehicle_type,
-            "capacity_units": v.capacity_units,
-            "availability_status": v.availability_status,
-            "completed_deliveries": v.completed_deliveries,
+            "volunteer_id": v["volunteer_id"],
+            "user_id": v["user_id"],
+            "full_name": users[v["user_id"]]["full_name"] if v["user_id"] in users else "Volunteer",
+            "org_id": v.get("org_id"),
+            "area_code": v["area_code"],
+            "vehicle_type": v.get("vehicle_type", "Relief Van"),
+            "capacity_units": int(v.get("capacity_units", 200)),
+            "availability_status": v.get("availability_status", "available"),
+            "completed_deliveries": int(v.get("completed_deliveries", 0)),
         }
         for v in vols
     ]
@@ -84,21 +83,21 @@ def list_volunteers(
 
 @router.get("/admin/users")
 def list_all_users(
-    current_user: User = Depends(require_roles("admin")),
-    db: Session = Depends(get_db),
+    current_user: Dict[str, Any] = Depends(require_roles("admin")),
+    store: FrostLinkStore = Depends(get_store),
 ):
-    users = db.query(User).order_by(User.created_at.desc()).all()
+    users = store.list_users()
     return [
         {
-            "user_id": u.user_id,
-            "email": u.email,
-            "full_name": u.full_name,
-            "role": u.role,
-            "org_id": u.org_id,
-            "area_code": u.area_code,
-            "is_active": u.is_active,
-            "is_verified": u.is_verified,
-            "created_at": u.created_at,
+            "user_id": u["user_id"],
+            "email": u["email"],
+            "full_name": u["full_name"],
+            "role": u["role"],
+            "org_id": u.get("org_id"),
+            "area_code": u.get("area_code"),
+            "is_active": bool(u.get("is_active", True)),
+            "is_verified": bool(u.get("is_verified", True)),
+            "created_at": u["created_at"],
         }
         for u in users
     ]
@@ -107,71 +106,109 @@ def list_all_users(
 @router.patch("/admin/users/{user_id}/toggle-active")
 def toggle_user_active(
     user_id: str,
-    current_user: User = Depends(require_roles("admin")),
-    db: Session = Depends(get_db),
+    current_user: Dict[str, Any] = Depends(require_roles("admin")),
+    store: FrostLinkStore = Depends(get_store),
 ):
-    user = db.query(User).filter(User.user_id == user_id).first()
+    user = store.get_user_by_id(user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User not found.")
-    if user.user_id == current_user.user_id:
+    if user["user_id"] == current_user["user_id"]:
         raise HTTPException(status_code=400, detail="Cannot deactivate your own admin account.")
-    user.is_active = not user.is_active
+
+    new_active = not bool(user.get("is_active", True))
+    store.update_user(user_id, {"is_active": new_active})
     record_audit_log(
-        db,
+        store,
         actor=current_user,
         action="USER_ACTIVE_TOGGLED",
         entity_type="User",
-        entity_id=user.user_id,
-        details={"is_active": user.is_active},
+        entity_id=user_id,
+        details={"is_active": new_active},
     )
-    db.commit()
-    return {"user_id": user.user_id, "is_active": user.is_active}
+    return {"user_id": user_id, "is_active": new_active}
+
+
+@router.patch("/admin/users/{user_id}/verify")
+def verify_user_account(
+    user_id: str,
+    current_user: Dict[str, Any] = Depends(require_roles("admin")),
+    store: FrostLinkStore = Depends(get_store),
+):
+    """Admin-only verification for NGO/partner accounts."""
+    user = store.get_user_by_id(user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    store.update_user(
+        user_id,
+        {
+            "is_verified": True,
+            "approved_by": current_user["user_id"],
+            "approved_at": now_iso,
+        },
+    )
+    create_notification(
+        store,
+        user_id=user_id,
+        title="Account Verified by Administrator",
+        message=f"Your {user.get('role', '').upper()} account has been verified and activated.",
+        category="admin",
+        severity="info",
+        related_entity_id=user_id,
+    )
+    record_audit_log(
+        store,
+        actor=current_user,
+        action="USER_VERIFIED",
+        entity_type="User",
+        entity_id=user_id,
+        details={"role": user.get("role")},
+    )
+    return {"user_id": user_id, "is_verified": True}
 
 
 @router.get("/admin/audit-logs")
 def get_audit_logs(
     limit: int = 80,
-    current_user: User = Depends(require_roles("admin")),
-    db: Session = Depends(get_db),
+    current_user: Dict[str, Any] = Depends(require_roles("admin")),
+    store: FrostLinkStore = Depends(get_store),
 ):
-    return db.query(AuditLog).order_by(AuditLog.created_at.desc()).limit(min(200, limit)).all()
+    return store.list_audit_logs(limit=limit)
 
 
 @router.get("/complaints")
 def list_complaints(
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    store: FrostLinkStore = Depends(get_store),
 ):
-    q = db.query(Complaint)
-    if current_user.role != "admin":
-        q = q.filter(Complaint.reporter_id == current_user.user_id)
-    return q.order_by(Complaint.created_at.desc()).all()
+    reporter_id = None if current_user["role"] == "admin" else current_user["user_id"]
+    return store.list_complaints(reporter_id=reporter_id)
 
 
 @router.post("/complaints", status_code=status.HTTP_201_CREATED)
 def create_complaint(
     payload: ComplaintCreate,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    store: FrostLinkStore = Depends(get_store),
 ):
-    cmp_row = Complaint(
-        complaint_id=f"CMP-{uuid.uuid4().hex[:6].upper()}",
-        reporter_id=current_user.user_id,
-        subject=payload.subject,
-        description=payload.description,
-        related_entity_id=payload.related_entity_id,
-        status="Open",
+    cmp_row = store.create_complaint(
+        {
+            "complaint_id": f"CMP-{uuid.uuid4().hex[:6].upper()}",
+            "reporter_id": current_user["user_id"],
+            "subject": payload.subject,
+            "description": payload.description,
+            "related_entity_id": payload.related_entity_id,
+            "status": "Open",
+        }
     )
-    db.add(cmp_row)
     record_audit_log(
-        db,
+        store,
         actor=current_user,
         action="COMPLAINT_FILED",
         entity_type="Complaint",
-        entity_id=cmp_row.complaint_id,
+        entity_id=cmp_row["complaint_id"],
     )
-    db.commit()
-    db.refresh(cmp_row)
     return cmp_row
 
 
@@ -179,36 +216,42 @@ def create_complaint(
 def update_complaint(
     complaint_id: str,
     payload: ComplaintUpdate,
-    current_user: User = Depends(require_roles("admin")),
-    db: Session = Depends(get_db),
+    current_user: Dict[str, Any] = Depends(require_roles("admin")),
+    store: FrostLinkStore = Depends(get_store),
 ):
-    cmp_row = db.query(Complaint).filter(Complaint.complaint_id == complaint_id).first()
+    cmp_row = store.get_complaint(complaint_id)
     if not cmp_row:
         raise HTTPException(status_code=404, detail="Complaint not found.")
-    cmp_row.status = payload.status
+    updates: Dict[str, Any] = {"status": payload.status}
     if payload.resolution_note:
-        cmp_row.resolution_note = payload.resolution_note
+        updates["resolution_note"] = payload.resolution_note
+    updated = store.update_complaint(complaint_id, updates) or cmp_row
     record_audit_log(
-        db,
+        store,
         actor=current_user,
         action="COMPLAINT_UPDATED",
         entity_type="Complaint",
         entity_id=complaint_id,
         details={"status": payload.status},
     )
-    db.commit()
-    db.refresh(cmp_row)
-    return cmp_row
+    return updated
 
 
 @router.post("/admin/reset-demo")
 def reset_demo_dataset(
-    current_user: User = Depends(require_roles("admin", "ngo")),
-    db: Session = Depends(get_db),
+    current_user: Dict[str, Any] = Depends(require_roles("admin", "ngo")),
 ):
     """Reset Demo Mode data back to the initial Area A/B/C hackathon scenario."""
     settings = get_settings()
     if not settings.demo_mode:
         raise HTTPException(status_code=403, detail="Reset is only allowed in DEMO_MODE=true.")
-    seed_demo_data(db, force_reset=True)
+
+    from app.config.database import SessionLocal
+    from app.services.seed_service import seed_demo_data
+
+    db = SessionLocal()
+    try:
+        seed_demo_data(db, force_reset=True)
+    finally:
+        db.close()
     return {"reset": True, "message": "Demo dataset reset to Area A / B / C baseline."}

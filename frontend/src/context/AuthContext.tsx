@@ -46,6 +46,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const login = async (email: string, password: string) => {
     const res: AuthResponse = await api.login(email, password)
     localStorage.setItem('frostlink_token', res.access_token)
+    if (res.refresh_token) {
+      localStorage.setItem('frostlink_refresh_token', res.refresh_token)
+    }
     setToken(res.access_token)
     setUser(res.user)
     return res.user
@@ -54,13 +57,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const register = async (payload: any) => {
     const res: AuthResponse = await api.register(payload)
     localStorage.setItem('frostlink_token', res.access_token)
+    if (res.refresh_token) {
+      localStorage.setItem('frostlink_refresh_token', res.refresh_token)
+    }
     setToken(res.access_token)
     setUser(res.user)
     return res.user
   }
 
   const logout = () => {
+    const rt = localStorage.getItem('frostlink_refresh_token')
+    if (rt) {
+      api.logoutSession(rt).catch(() => {})
+    }
     localStorage.removeItem('frostlink_token')
+    localStorage.removeItem('frostlink_refresh_token')
     setToken(null)
     setUser(null)
   }

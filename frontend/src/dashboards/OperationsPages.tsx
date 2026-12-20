@@ -287,6 +287,14 @@ export const AdminPage: React.FC = () => {
     onSuccess: () => qc.invalidateQueries({ queryKey: ['admin-users'] }),
   })
 
+  const verifyUserMut = useMutation({
+    mutationFn: api.verifyUserAccount,
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['admin-users'] })
+      setMsg('User account verified and approved.')
+    },
+  })
+
   const verifyOrgMut = useMutation({
     mutationFn: ({ id, verified }: { id: string; verified: boolean }) =>
       api.updateOrganisation(id, { verified }),
@@ -386,6 +394,7 @@ export const AdminPage: React.FC = () => {
                 <th className="py-2 pr-3">Name</th>
                 <th className="py-2 pr-3">Email</th>
                 <th className="py-2 pr-3">Role</th>
+                <th className="py-2 pr-3">Verified</th>
                 <th className="py-2 pr-3">Status</th>
                 <th className="py-2">Action</th>
               </tr>
@@ -396,8 +405,19 @@ export const AdminPage: React.FC = () => {
                   <td className="py-2.5 pr-3 font-semibold">{u.full_name}</td>
                   <td className="py-2.5 pr-3">{u.email}</td>
                   <td className="py-2.5 pr-3 uppercase">{u.role}</td>
+                  <td className="py-2.5 pr-3">
+                    <StatusBadge status={u.is_verified ? 'Verified' : 'Pending'} />
+                  </td>
                   <td className="py-2.5 pr-3"><StatusBadge status={u.is_active ? 'Active' : 'Suspended'} /></td>
-                  <td className="py-2.5">
+                  <td className="py-2.5 flex flex-wrap gap-1.5">
+                    {!u.is_verified && (
+                      <button
+                        onClick={() => verifyUserMut.mutate(u.user_id)}
+                        className="rounded-lg bg-[#14B8A6] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-teal-600"
+                      >
+                        Approve
+                      </button>
+                    )}
                     {u.role !== 'admin' && (
                       <button
                         onClick={() => toggleUserMut.mutate(u.user_id)}
@@ -432,11 +452,13 @@ export const AdminPage: React.FC = () => {
 }
 
 export const SettingsPage: React.FC = () => {
-  const { user } = useAuth()
+  const { user, refreshProfile } = useAuth()
   const { dark, toggleTheme } = useTheme()
   const [subject, setSubject] = useState('')
   const [description, setDescription] = useState('')
   const [sent, setSent] = useState(false)
+  const [uploadMsg, setUploadMsg] = useState<string | null>(null)
+  const [uploadErr, setUploadErr] = useState<string | null>(null)
 
   const cmpMut = useMutation({
     mutationFn: api.createComplaint,
@@ -447,11 +469,37 @@ export const SettingsPage: React.FC = () => {
     },
   })
 
+  const handleProfileUpload = async (file?: File) => {
+    if (!file) return
+    setUploadErr(null)
+    setUploadMsg(null)
+    try {
+      await api.uploadProfileImage(file)
+      await refreshProfile()
+      setUploadMsg('Profile photo updated.')
+    } catch (e: any) {
+      setUploadErr(e.message)
+    }
+  }
+
+  const handleNgoDocUpload = async (file?: File) => {
+    if (!file) return
+    setUploadErr(null)
+    setUploadMsg(null)
+    try {
+      await api.uploadNgoVerificationDoc(file)
+      await refreshProfile()
+      setUploadMsg('NGO verification document uploaded securely.')
+    } catch (e: any) {
+      setUploadErr(e.message)
+    }
+  }
+
   return (
     <div className="space-y-6">
       <div>
         <h1 className="font-display text-2xl font-bold">Account & Platform Settings</h1>
-        <p className="text-sm text-slate-500">Manage preferences or submit an operational issue to FrostLink administrators.</p>
+        <p className="text-sm text-slate-500">Manage preferences, upload verification media, or report an operational issue.</p>
       </div>
 
       <div className="grid gap-6 lg:grid-cols-2">
@@ -459,16 +507,28 @@ export const SettingsPage: React.FC = () => {
           <div className="space-y-3 text-sm">
             <p><strong>Name:</strong> {user?.full_name}</p>
             <p><strong>Email:</strong> {user?.email}</p>
-            <p><strong>Role:</strong> <span className="uppercase">{user?.role}</span></p>
+            <p><strong>Role:</strong> <span className="uppercase">{user?.role}</span> · {user?.is_verified ? 'Verified' : 'Pending Verification'}</p>
             <p><strong>Area:</strong> {user?.area_code || 'Network-wide'}</p>
-            <div className="pt-2">
+            <div className="flex flex-wrap gap-2 pt-2">
               <button
                 onClick={toggleTheme}
                 className="rounded-xl bg-[#0F172A] px-4 py-2 text-xs font-semibold text-white dark:bg-[#38BDF8] dark:text-[#0F172A]"
               >
                 Switch to {dark ? 'Light' : 'Dark'} Mode
               </button>
+              <label className="cursor-pointer rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold hover:bg-slate-50 dark:border-slate-700">
+                Upload Profile Photo
+                <input type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => handleProfileUpload(e.target.files?.[0])} className="hidden" />
+              </label>
+              {(user?.role === 'ngo' || user?.role === 'admin') && (
+                <label className="cursor-pointer rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2 text-xs font-semibold text-sky-800 hover:bg-sky-100">
+                  Upload NGO Verification Doc
+                  <input type="file" accept="image/png,image/jpeg,image/webp,application/pdf" onChange={(e) => handleNgoDocUpload(e.target.files?.[0])} className="hidden" />
+                </label>
+              )}
             </div>
+            {uploadMsg && <p className="text-xs font-semibold text-teal-600">{uploadMsg}</p>}
+            {uploadErr && <p className="text-xs font-semibold text-rose-600">{uploadErr}</p>}
           </div>
         </Panel>
 

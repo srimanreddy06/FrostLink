@@ -4,9 +4,35 @@ export function getStoredToken(): string | null {
   return localStorage.getItem('frostlink_token')
 }
 
+export function getStoredRefreshToken(): string | null {
+  return localStorage.getItem('frostlink_refresh_token')
+}
+
+async function tryRefreshTokens(): Promise<string | null> {
+  const rt = getStoredRefreshToken()
+  if (!rt) return null
+  try {
+    const res = await fetch(`${API_BASE}/auth/refresh`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refresh_token: rt }),
+    })
+    if (!res.ok) return null
+    const data = await res.json()
+    localStorage.setItem('frostlink_token', data.access_token)
+    if (data.refresh_token) {
+      localStorage.setItem('frostlink_refresh_token', data.refresh_token)
+    }
+    return data.access_token
+  } catch {
+    return null
+  }
+}
+
 export async function apiRequest<T>(
   path: string,
   options: RequestInit = {},
+  _retried = false,
 ): Promise<T> {
   const token = getStoredToken()
   const headers: Record<string, string> = {
@@ -23,6 +49,13 @@ export async function apiRequest<T>(
     ...options,
     headers,
   })
+
+  if (res.status === 401 && !_retried && !path.startsWith('/auth/login') && !path.startsWith('/auth/refresh')) {
+    const newToken = await tryRefreshTokens()
+    if (newToken) {
+      return apiRequest<T>(path, options, true)
+    }
+  }
 
   if (!res.ok) {
     let message = `Request failed (${res.status})`
@@ -57,6 +90,37 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  logoutSession: (refresh_token: string) =>
+    apiRequest<any>('/auth/logout', {
+      method: 'POST',
+      body: JSON.stringify({ refresh_token }),
+    }),
+  requestPasswordReset: (email: string) =>
+    apiRequest<any>('/auth/password-reset/request', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    }),
+  confirmPasswordReset: (reset_token: string, new_password: string) =>
+    apiRequest<any>('/auth/password-reset/confirm', {
+      method: 'POST',
+      body: JSON.stringify({ reset_token, new_password }),
+    }),
+  uploadProfileImage: (file: File) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return apiRequest<{ profile_image_url: string }>('/auth/profile/upload-image', {
+      method: 'POST',
+      body: fd,
+    })
+  },
+  uploadNgoVerificationDoc: (file: File) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return apiRequest<{ verification_doc_url: string }>('/auth/ngo-verification-doc', {
+      method: 'POST',
+      body: fd,
+    })
+  },
   getProfile: () => apiRequest<any>('/auth/profile'),
   getDemoAccounts: () => apiRequest<any[]>('/auth/demo-accounts'),
 
@@ -211,6 +275,10 @@ export const api = {
   getAdminUsers: () => apiRequest<any[]>('/admin/users'),
   toggleUserActive: (id: string) =>
     apiRequest<any>(`/admin/users/${id}/toggle-active`, { method: 'PATCH' }),
+  verifyUserAccount: (id: string) =>
+    apiRequest<any>(`/admin/users/${id}/verify`, { method: 'PATCH' }),
+  runScheduledChecks: () =>
+    apiRequest<any>('/intelligence/run-scheduled-checks', { method: 'POST' }),
   getAuditLogs: () => apiRequest<any[]>('/admin/audit-logs'),
   getComplaints: () => apiRequest<any[]>('/complaints'),
   createComplaint: (payload: any) =>

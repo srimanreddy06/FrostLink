@@ -1,8 +1,9 @@
-"""SQLAlchemy ORM models mirroring the 14 FrostLink DynamoDB entities plus system settings and complaints."""
+"""SQLAlchemy ORM models for PostgreSQL (production) and SQLite (local development)."""
 
 from datetime import datetime, timezone
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     Column,
     DateTime,
     Float,
@@ -11,7 +12,6 @@ from sqlalchemy import (
     JSON,
     String,
     Text,
-    CheckConstraint,
 )
 from sqlalchemy.orm import relationship
 
@@ -28,7 +28,7 @@ class Organisation(Base):
     org_id = Column(String(32), primary_key=True, index=True)
     name = Column(String(160), nullable=False)
     org_type = Column(String(32), nullable=False, index=True)  # ngo | shelter
-    area_code = Column(String(32), nullable=False, index=True)  # AREA-A | AREA-B | AREA-C
+    area_code = Column(String(32), nullable=False, index=True)
     area_name = Column(String(120), nullable=False)
     address = Column(String(255), nullable=False)
     latitude = Column(Float, nullable=False)
@@ -36,6 +36,7 @@ class Organisation(Base):
     capacity = Column(Integer, default=500, nullable=False)
     safety_stock_units = Column(Integer, default=100, nullable=False)
     verified = Column(Boolean, default=True, nullable=False)
+    verification_doc_url = Column(String(512), nullable=True)
     transport_available = Column(Boolean, default=True, nullable=False)
     contact_email = Column(String(160), nullable=True)
     is_demo = Column(Boolean, default=True, nullable=False)
@@ -53,12 +54,42 @@ class User(Base):
     org_id = Column(String(32), ForeignKey("organisations.org_id"), nullable=True)
     area_code = Column(String(32), nullable=True)
     phone = Column(String(40), nullable=True)
+    profile_image_url = Column(String(512), nullable=True)
+    verification_doc_url = Column(String(512), nullable=True)
     is_active = Column(Boolean, default=True, nullable=False)
     is_verified = Column(Boolean, default=True, nullable=False)
+    approved_by = Column(String(32), nullable=True)
+    approved_at = Column(DateTime(timezone=True), nullable=True)
     is_demo = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
 
     organisation = relationship("Organisation")
+
+
+class RefreshToken(Base):
+    __tablename__ = "refresh_tokens"
+
+    token_id = Column(String(36), primary_key=True, index=True)
+    user_id = Column(String(32), ForeignKey("users.user_id", ondelete="CASCADE"), nullable=False, index=True)
+    token_hash = Column(String(128), unique=True, nullable=False, index=True)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    is_revoked = Column(Boolean, default=False, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    user = relationship("User")
+
+
+class PasswordResetToken(Base):
+    __tablename__ = "password_reset_tokens"
+
+    token_id = Column(String(36), primary_key=True, index=True)
+    user_id = Column(String(32), ForeignKey("users.user_id", ondelete="CASCADE"), nullable=False, index=True)
+    token_hash = Column(String(128), unique=True, nullable=False, index=True)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    is_used = Column(Boolean, default=False, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    user = relationship("User")
 
 
 class Donation(Base):
@@ -72,7 +103,7 @@ class Donation(Base):
     ai_suggested_category = Column(String(64), nullable=True)
     ai_confidence = Column(Float, nullable=True)
     quantity = Column(Integer, nullable=False)
-    condition = Column(String(64), nullable=False)  # New | Gently Used | Packaged | Refurbished
+    condition = Column(String(64), nullable=False)
     description = Column(Text, nullable=True)
     image_url = Column(String(512), nullable=True)
     pickup_location = Column(String(255), nullable=False)
@@ -108,7 +139,7 @@ class Inventory(Base):
     safety_stock = Column(Integer, default=50, nullable=False)
     condition = Column(String(64), default="New", nullable=False)
     expiry_date = Column(String(32), nullable=True, index=True)
-    status = Column(String(32), default="available", nullable=False, index=True)  # available | quarantined | expired
+    status = Column(String(32), default="available", nullable=False, index=True)
     version = Column(Integer, default=1, nullable=False)
     is_demo = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
@@ -132,12 +163,12 @@ class ReliefRequest(Base):
     required_quantity = Column(Integer, nullable=False)
     fulfilled_quantity = Column(Integer, default=0, nullable=False)
     available_supplies = Column(Integer, default=0, nullable=False)
-    shelter_availability = Column(String(64), nullable=False)  # None | Limited | Adequate
-    vulnerability_level = Column(String(32), nullable=False)  # Critical | High | Moderate | Low
-    vulnerability_details = Column(Text, nullable=True)  # Aggregate only, no PII
+    shelter_availability = Column(String(64), nullable=False)
+    vulnerability_level = Column(String(32), nullable=False)
+    vulnerability_details = Column(Text, nullable=True)
     living_conditions = Column(Text, nullable=True)
     description = Column(Text, nullable=False)
-    status = Column(String(32), default="Pending", nullable=False, index=True)  # Pending | Verified | Partially Fulfilled | Fulfilled | Rejected | Flagged
+    status = Column(String(32), default="Pending", nullable=False, index=True)
     urgency_score = Column(Float, default=0.0, nullable=False, index=True)
     priority_level = Column(String(24), default="Moderate", nullable=False)
     urgency_breakdown = Column(JSON, nullable=True)
@@ -170,7 +201,7 @@ class Allocation(Base):
     estimated_distance_km = Column(Float, nullable=False)
     explanation = Column(Text, nullable=False)
     unmet_demand_after = Column(Integer, default=0, nullable=False)
-    status = Column(String(32), default="Recommended", nullable=False, index=True)  # Recommended | Approved | Rejected | Dispatched | Delivered
+    status = Column(String(32), default="Recommended", nullable=False, index=True)
     approved_by = Column(String(32), nullable=True)
     is_demo = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
@@ -249,7 +280,7 @@ class QRVerificationToken(Base):
     delivery_id = Column(String(32), ForeignKey("deliveries.delivery_id"), nullable=False, index=True)
     token_hash = Column(String(128), unique=True, nullable=False, index=True)
     qr_payload = Column(Text, nullable=False)
-    step_type = Column(String(32), default="delivery", nullable=False)  # pickup | dispatch | delivery
+    step_type = Column(String(32), default="delivery", nullable=False)
     issued_by = Column(String(32), nullable=False)
     expires_at = Column(DateTime(timezone=True), nullable=False)
     used_at = Column(DateTime(timezone=True), nullable=True)
@@ -271,7 +302,7 @@ class WeatherSnapshot(Base):
     wind_speed_kmh = Column(Float, nullable=False)
     precipitation_mm = Column(Float, default=0.0, nullable=False)
     min_forecast_temp_c = Column(Float, nullable=False)
-    cold_wave_risk = Column(String(32), nullable=False)  # Severe | High | Moderate | Low
+    cold_wave_risk = Column(String(32), nullable=False)
     risk_score = Column(Float, nullable=False)
     is_official_warning = Column(Boolean, default=False, nullable=False)
     advisory_note = Column(Text, nullable=False)
@@ -288,7 +319,7 @@ class Notification(Base):
     title = Column(String(180), nullable=False)
     message = Column(Text, nullable=False)
     category = Column(String(40), default="system", nullable=False)
-    severity = Column(String(24), default="info", nullable=False)  # info | warning | critical
+    severity = Column(String(24), default="info", nullable=False)
     is_read = Column(Boolean, default=False, nullable=False)
     related_entity_id = Column(String(32), nullable=True)
     created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
@@ -303,8 +334,8 @@ class AIRecommendation(Base):
     summary = Column(Text, nullable=False)
     explanation = Column(Text, nullable=False)
     confidence = Column(Float, default=0.88, nullable=False)
-    model_used = Column(String(80), default="WarmthOS-Demo-Adapter", nullable=False)
-    status = Column(String(24), default="pending", nullable=False)  # pending | approved | rejected
+    model_used = Column(String(80), default="gemini-2.5-flash", nullable=False)
+    status = Column(String(24), default="pending", nullable=False)
     reviewed_by = Column(String(32), nullable=True)
     created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
 
@@ -341,6 +372,16 @@ class Complaint(Base):
     subject = Column(String(180), nullable=False)
     description = Column(Text, nullable=False)
     related_entity_id = Column(String(32), nullable=True)
-    status = Column(String(32), default="Open", nullable=False)  # Open | Reviewing | Resolved
+    status = Column(String(32), default="Open", nullable=False)
     resolution_note = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class ScheduledJobLock(Base):
+    __tablename__ = "scheduled_job_locks"
+
+    job_name = Column(String(80), primary_key=True)
+    last_run_at = Column(DateTime(timezone=True), nullable=True)
+    locked_until = Column(DateTime(timezone=True), nullable=True)
+    last_status = Column(String(32), default="idle", nullable=False)
+    details = Column(JSON, nullable=True)

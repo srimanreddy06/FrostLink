@@ -8,17 +8,17 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent / "backend"
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from app.config.database import SessionLocal
-from app.integrations.weather_client import DEMO_AREA_WEATHER, fetch_area_weather_sync
-from app.services.expiry_service import run_expiry_scan
 from app.integrations.aws_adapters import publish_sns_alert
+from app.integrations.weather_client import DEMO_AREA_WEATHER, fetch_area_weather_sync
+from app.repositories.factory import create_store
+from app.services.expiry_service import run_expiry_scan
 
 
 def lambda_handler(event, _context):
-    """Run scheduled expiry quarantine and cold-wave monitoring checks."""
-    db = SessionLocal()
+    """Run scheduled expiry quarantine and cold-wave monitoring checks using active store."""
+    store = create_store()
     try:
-        expiry_report = run_expiry_scan(db, warning_window_days=14, notify=True)
+        expiry_report = run_expiry_scan(store, warning_window_days=14, notify=True)
         cold_alerts = []
         for code, cfg in DEMO_AREA_WEATHER.items():
             temp_c, wind_kmh, min_fc, src = fetch_area_weather_sync(
@@ -44,4 +44,4 @@ def lambda_handler(event, _context):
             ),
         }
     finally:
-        db.close()
+        store.close()

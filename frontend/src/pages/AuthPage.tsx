@@ -2,6 +2,7 @@ import React, { useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { ArrowLeft, KeyRound, ShieldCheck, UserPlus } from 'lucide-react'
 import { useAuth } from '@/context/AuthContext'
+import { api } from '@/services/api'
 import { FrostLinkLogo } from '@/components/UI'
 
 const DEMO_QUICK_ACCOUNTS = [
@@ -18,12 +19,16 @@ export const AuthPage: React.FC = () => {
   const initialMode = searchParams.get('mode') === 'register' ? 'register' : 'login'
   const initialRole = searchParams.get('role') || 'donor'
 
-  const [mode, setMode] = useState<'login' | 'register'>(initialMode)
+  const [mode, setMode] = useState<'login' | 'register' | 'reset'>(initialMode)
   const [email, setEmail] = useState('ngo.areac@frostlink.demo')
   const [password, setPassword] = useState('FrostDemo123!')
   const [fullName, setFullName] = useState('')
   const [role, setRole] = useState(initialRole)
   const [areaCode, setAreaCode] = useState('AREA-A')
+  const [resetToken, setResetToken] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [resetRequested, setResetRequested] = useState(false)
+  const [infoMsg, setInfoMsg] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
 
@@ -33,14 +38,32 @@ export const AuthPage: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setError(null)
+    setInfoMsg(null)
     setSubmitting(true)
     try {
       if (mode === 'login') {
         await login(email, password)
-      } else {
+        navigate('/app/overview')
+      } else if (mode === 'register') {
         await register({ email, password, full_name: fullName, role, area_code: areaCode })
+        navigate('/app/overview')
+      } else {
+        if (!resetRequested) {
+          const res = await api.requestPasswordReset(email)
+          setResetRequested(true)
+          if (res.demo_reset_token) {
+            setResetToken(res.demo_reset_token)
+            setInfoMsg('Demo reset token pre-filled below. Enter your new password.')
+          } else {
+            setInfoMsg(res.message)
+          }
+        } else {
+          const res = await api.confirmPasswordReset(resetToken, newPassword)
+          setInfoMsg(res.message)
+          setResetRequested(false)
+          setMode('login')
+        }
       }
-      navigate('/app/overview')
     } catch (err: any) {
       setError(err.message || 'Authentication failed.')
     } finally {
@@ -159,18 +182,70 @@ export const AuthPage: React.FC = () => {
                 />
               </div>
 
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  Password
-                </label>
-                <input
-                  required
-                  type="password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-slate-950"
-                />
-              </div>
+              {mode !== 'reset' ? (
+                <div>
+                  <div className="mb-1 flex items-center justify-between">
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      Password
+                    </label>
+                    {mode === 'login' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMode('reset')
+                          setResetRequested(false)
+                          setError(null)
+                          setInfoMsg(null)
+                        }}
+                        className="text-[11px] font-semibold text-[#0284C7] hover:underline dark:text-[#38BDF8]"
+                      >
+                        Forgot password?
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    required
+                    type="password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </div>
+              ) : resetRequested ? (
+                <>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      Reset Token
+                    </label>
+                    <input
+                      required
+                      type="text"
+                      value={resetToken}
+                      onChange={(e) => setResetToken(e.target.value)}
+                      className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      New Password
+                    </label>
+                    <input
+                      required
+                      type="password"
+                      minLength={6}
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-slate-950"
+                    />
+                  </div>
+                </>
+              ) : null}
+
+              {infoMsg && (
+                <div className="rounded-xl border border-teal-200 bg-teal-50 px-3 py-2 text-xs text-teal-800 dark:border-teal-900 dark:bg-teal-950/60 dark:text-teal-200">
+                  {infoMsg}
+                </div>
+              )}
 
               {error && (
                 <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-900 dark:bg-rose-950/60 dark:text-rose-200">
@@ -184,7 +259,15 @@ export const AuthPage: React.FC = () => {
                 className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#0F172A] py-3 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:opacity-60 dark:bg-[#38BDF8] dark:text-[#0F172A]"
               >
                 {mode === 'login' ? <KeyRound className="h-4 w-4" /> : <UserPlus className="h-4 w-4" />}
-                {submitting ? 'Authenticating...' : mode === 'login' ? 'Sign In to Dashboard' : 'Create FrostLink Account'}
+                {submitting
+                  ? 'Processing...'
+                  : mode === 'login'
+                    ? 'Sign In to Dashboard'
+                    : mode === 'register'
+                      ? 'Create FrostLink Account'
+                      : resetRequested
+                        ? 'Confirm Password Reset'
+                        : 'Request Reset Token'}
               </button>
             </form>
           </div>

@@ -10,8 +10,10 @@ from sqlalchemy.orm import sessionmaker
 
 from app.algorithms.aid_sync import reserve_inventory_atomic
 from app.algorithms.warmth_os import calculate_urgency_score
-from app.config.database import Base, get_db
+from app.config.database import Base
 from app.main import create_app
+from app.repositories.factory import get_store
+from app.repositories.sqlalchemy_store import SQLAlchemyStore
 from app.services.seed_service import seed_demo_data
 
 
@@ -26,15 +28,15 @@ def client(tmp_path: Path):
     seed_demo_data(seed_session, force_reset=True)
     seed_session.close()
 
-    def override_get_db():
-        db = TestingSession()
+    def override_get_store():
+        store = SQLAlchemyStore(TestingSession())
         try:
-            yield db
+            yield store
         finally:
-            db.close()
+            store.close()
 
     app = create_app()
-    app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_store] = override_get_store
     app.state.testing_session = TestingSession
     with TestClient(app) as c:
         yield c
@@ -77,7 +79,6 @@ def test_rbac_blocks_donor_from_ngo_actions(client: TestClient):
 def test_safety_stock_and_atomic_reservation_consistency(client: TestClient):
     ngo_headers = _login(client, "ngo.areac@frostlink.demo")
 
-    # Attempt to transfer 200 blankets from Area C (400 available, 250 safety stock -> max 150)
     bad_trf = client.post(
         "/api/v1/transfers",
         json={
@@ -91,17 +92,15 @@ def test_safety_stock_and_atomic_reservation_consistency(client: TestClient):
     )
     assert bad_trf.status_code == 409
 
-    # Direct atomic reservation guard prevents negative inventory
     SessionCls = client.app.state.testing_session
-    db = SessionCls()
+    store = SQLAlchemyStore(SessionCls())
     try:
         with pytest.raises(ValueError):
-            reserve_inventory_atomic(db, "INV-AREA-A-BLK", 999)
-        # Expired food batch is blocked
+            reserve_inventory_atomic(store, "INV-AREA-A-BLK", 999)
         with pytest.raises(ValueError):
-            reserve_inventory_atomic(db, "INV-AREA-B-EXP", 5)
+            reserve_inventory_atomic(store, "INV-AREA-B-EXP", 5)
     finally:
-        db.close()
+        store.close()
 
 
 def test_full_hackathon_area_abc_workflow_and_qr_replay_prevention(client: TestClient):
@@ -109,7 +108,6 @@ def test_full_hackathon_area_abc_workflow_and_qr_replay_prevention(client: TestC
     ngo_a_headers = _login(client, "ngo.areaa@frostlink.demo")
     vol_headers = _login(client, "volunteer@frostlink.demo")
 
-    # 1. Cold wave increases Area A urgency via WarmthOS simulation (-11C)
     urg_resp = client.post(
         "/api/v1/requests/REQ-AREA-A/calculate-urgency",
         json={"simulate_temp_c": -11.0},
@@ -118,7 +116,6 @@ def test_full_hackathon_area_abc_workflow_and_qr_replay_prevention(client: TestC
     assert urg_resp.status_code == 200
     assert urg_resp.json()["urgency_score"] >= 75.0
 
-    # 2. AidSync identifies 150 blanket surplus in Area C and 320 shortage in Area A
     rec_resp = client.get("/api/v1/transfers/recommended", headers=ngo_c_headers)
     assert rec_resp.status_code == 200
     recs = rec_resp.json()["recommended_transfers"]
@@ -129,7 +126,6 @@ def test_full_hackathon_area_abc_workflow_and_qr_replay_prevention(client: TestC
     assert len(area_c_to_a) == 1
     assert area_c_to_a[0]["recommended_quantity"] == 150
 
-    # 3. Create and approve transfer (reserves inventory)
     create_trf = client.post(
         "/api/v1/transfers",
         json={
@@ -148,12 +144,10 @@ def test_full_hackathon_area_abc_workflow_and_qr_replay_prevention(client: TestC
     assert approve_trf.status_code == 200
     assert approve_trf.json()["status"] == "Reserved"
 
-    # Check Area C inventory reserved=150, available=250 (safety stock preserved!)
     inv_c = [i for i in client.get("/api/v1/inventory", headers=ngo_c_headers).json() if i["inventory_id"] == "INV-AREA-C-BLK"][0]
     assert inv_c["quantity_available"] == 250
     assert inv_c["quantity_reserved"] == 150
 
-    # 4. Volunteer accepts delivery assignment
     deliveries = client.get("/api/v1/deliveries", headers=vol_headers).json()
     trf_delivery = [d for d in deliveries if d["transfer_id"] == transfer_id][0]
     delivery_id = trf_delivery["delivery_id"]
@@ -166,7 +160,6 @@ def test_full_hackathon_area_abc_workflow_and_qr_replay_prevention(client: TestC
     assert accept_del.status_code == 200
     assert accept_del.json()["status"] == "Assigned"
 
-    # 5. Generate QR code for delivery confirmation
     qr_resp = client.post(
         f"/api/v1/deliveries/{delivery_id}/generate-qr",
         json={"step_type": "delivery"},
@@ -176,7 +169,6 @@ def test_full_hackathon_area_abc_workflow_and_qr_replay_prevention(client: TestC
     qr_payload = qr_resp.json()["qr_payload"]
     assert qr_resp.json()["qr_image_base64"].startswith("data:image/png;base64,")
 
-    # 6. Tampered QR signature must fail
     tampered = json.loads(qr_payload)
     tampered["sig"] = "0" * 64
     bad_qr = client.post(
@@ -186,7 +178,6 @@ def test_full_hackathon_area_abc_workflow_and_qr_replay_prevention(client: TestC
     )
     assert bad_qr.status_code == 400
 
-    # 7. Receiving NGO verifies valid QR -> inventory & Area A unmet demand reconcile automatically
     verify_ok = client.post(
         "/api/v1/deliveries/verify-qr",
         json={"qr_payload": qr_payload, "notes": "Received 150 blankets at North Valley"},
@@ -195,7 +186,6 @@ def test_full_hackathon_area_abc_workflow_and_qr_replay_prevention(client: TestC
     assert verify_ok.status_code == 200
     assert verify_ok.json()["new_delivery_status"] == "Delivered"
 
-    # 8. Replay same QR token -> must be blocked (409 Conflict)
     replay_resp = client.post(
         "/api/v1/deliveries/verify-qr",
         json={"qr_payload": qr_payload},
@@ -203,7 +193,6 @@ def test_full_hackathon_area_abc_workflow_and_qr_replay_prevention(client: TestC
     )
     assert replay_resp.status_code == 409
 
-    # 9. Verify Area A relief request fulfilled_quantity updated to 150 (remaining unmet = 170)
     req_a = client.get("/api/v1/requests/REQ-AREA-A", headers=ngo_a_headers).json()
     assert req_a["fulfilled_quantity"] == 150
     assert req_a["status"] == "Partially Fulfilled"
@@ -222,7 +211,7 @@ def test_donation_classify_and_induct_to_inventory(client: TestClient):
     )
     assert cls_resp.status_code == 200
     assert cls_resp.json()["suggested_category"] == "Blankets"
-    assert cls_resp.json()["adapter_mode"] == "DEMO_MOCK_REKOGNITION"
+    assert cls_resp.json()["adapter_mode"] == "DEMO_LOCAL_DETERMINISTIC"
 
     don_resp = client.post(
         "/api/v1/donations",
@@ -248,3 +237,19 @@ def test_donation_classify_and_induct_to_inventory(client: TestClient):
     assert upd.status_code == 200
     inv = client.get("/api/v1/inventory?org_id=ORG-AREA-C", headers=ngo_headers).json()
     assert any(i["source_donation_id"] == don_id and i["quantity_available"] == 60 for i in inv)
+
+
+def test_matching_engine_atomic_approval_and_duplicate_block(client: TestClient):
+    ngo_headers = _login(client, "ngo.areac@frostlink.demo")
+    rec_resp = client.post("/api/v1/matching/recommend", json={"allow_inter_ngo": True}, headers=ngo_headers)
+    assert rec_resp.status_code == 200
+    allocs = rec_resp.json()
+    assert len(allocs) >= 1
+    first_id = allocs[0]["allocation_id"]
+
+    app_resp = client.post(f"/api/v1/matching/{first_id}/approve", json={}, headers=ngo_headers)
+    assert app_resp.status_code == 200
+    assert app_resp.json()["status"] == "Approved"
+
+    dup_resp = client.post(f"/api/v1/matching/{first_id}/approve", json={}, headers=ngo_headers)
+    assert dup_resp.status_code == 409

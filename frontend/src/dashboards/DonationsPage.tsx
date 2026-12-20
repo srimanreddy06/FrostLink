@@ -144,7 +144,7 @@ export const DonationsPage: React.FC = () => {
       {['donor', 'ngo', 'admin'].includes(user?.role || '') && (
         <Panel
           title="Offer Winter Relief Donation"
-          subtitle="Upload a photo to let Amazon Rekognition suggest the category—you can override anytime."
+          subtitle="Upload a photo to let Google Gemini AI suggest the category—you can override anytime."
         >
           <form onSubmit={handleSubmit} className="grid gap-4 md:grid-cols-2">
             <div>
@@ -160,7 +160,7 @@ export const DonationsPage: React.FC = () => {
 
             <div>
               <label className="mb-1 block text-xs font-semibold">
-                Upload Photo (Rekognition AI Suggestion)
+                Upload Photo (Gemini AI Suggestion)
               </label>
               <div className="flex items-center gap-2">
                 <label className="flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 px-3 py-2 text-xs font-medium text-slate-600 hover:border-[#38BDF8] dark:border-slate-700 dark:text-slate-300">

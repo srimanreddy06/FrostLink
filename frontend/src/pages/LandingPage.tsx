@@ -32,7 +32,7 @@ const CORE_MODULES = [
   {
     icon: <Camera className="h-5 w-5 text-[#38BDF8]" />,
     title: 'Smart Donation Hub',
-    desc: 'Upload donation photos with Amazon Rekognition category suggestions, condition grading, and end-to-end status tracking.',
+    desc: 'Upload donation photos with Google Gemini multimodal category suggestions, condition grading, and status tracking.',
   },
   {
     icon: <BrainCircuit className="h-5 w-5 text-[#14B8A6]" />,
@@ -64,7 +64,7 @@ const CORE_MODULES = [
 const FAQS = [
   {
     q: 'How does FrostLink prevent AI from making unauthorized aid decisions?',
-    a: 'WarmthOS computes transparent, weighted urgency scores and Amazon Bedrock summarizes field notes, but verified human NGO administrators must approve every allocation, transfer, or score override.',
+    a: 'WarmthOS computes transparent, weighted urgency scores and Google Gemini summarizes field notes, but verified human NGO administrators must approve every allocation, transfer, or score override.',
   },
   {
     q: 'How are vulnerable beneficiaries’ locations protected?',
@@ -141,7 +141,7 @@ export const LandingPage: React.FC = () => {
           >
             <span className="inline-flex items-center gap-2 rounded-full border border-sky-200 bg-white px-3.5 py-1 text-xs font-semibold text-sky-700 shadow-sm dark:border-sky-800 dark:bg-slate-900 dark:text-[#38BDF8]">
               <Snowflake className="h-3.5 w-3.5" />
-              WarmthOS + AidSync · AWS-Powered Humanitarian Logistics
+              WarmthOS + AidSync · Intelligent Humanitarian Logistics
             </span>
             <h1 className="mt-5 font-display text-4xl font-extrabold tracking-tight text-[#0F172A] sm:text-5xl lg:text-6xl dark:text-white">
               Every donation finds its way to someone who needs it.

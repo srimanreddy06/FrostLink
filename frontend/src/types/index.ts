@@ -9,6 +9,8 @@ export interface UserProfile {
   org_name?: string | null
   area_code?: string | null
   phone?: string | null
+  profile_image_url?: string | null
+  verification_doc_url?: string | null
   is_active: boolean
   is_verified: boolean
   is_demo: boolean
@@ -17,6 +19,7 @@ export interface UserProfile {
 
 export interface AuthResponse {
   access_token: string
+  refresh_token?: string
   token_type: string
   user: UserProfile
 }

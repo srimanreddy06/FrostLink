@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+tests/
+uploads/
+*.db
+*.sqlite3
+frostlink_backend.egg-info/
+.env

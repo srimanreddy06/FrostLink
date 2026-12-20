@@ -10,27 +10,23 @@ FrostLink is a full-stack, weather-aware humanitarian resource distribution plat
 
 ```mermaid
 flowchart LR
-    User["Donors / NGOs / Shelters / Volunteers / Admins"] --> Amplify["React + Vite + TypeScript (AWS Amplify)"]
-    Amplify --> APIGW["Amazon API Gateway"]
-    APIGW --> Lambda["FastAPI + Mangum (AWS Lambda)"]
-    Lambda --> WarmthOS["WarmthOS Urgency Engine"]
-    Lambda --> AidSync["AidSync Matching & Transfer Engine"]
-    Lambda --> DB["DynamoDB (AWS Mode) / SQLite (Demo Mode)"]
-    Lambda --> S3["Amazon S3 (Restricted Evidence & Images)"]
-    Lambda --> Cognito["Amazon Cognito (Auth & RBAC)"]
-    Lambda --> Bedrock["Amazon Bedrock (Summaries & Assistant)"]
-    Lambda --> Rekognition["Amazon Rekognition (Image Classification)"]
-    Lambda --> OpenMeteo["Open-Meteo Weather API"]
-    EB["Amazon EventBridge"] --> Lambda
-    Lambda --> SNS["Amazon SNS (Alerts)"]
-    Lambda --> CW["Amazon CloudWatch (Logs & Audit)"]
+    User["Donors / NGOs / Shelters / Volunteers / Admins"] --> Vercel["React + Vite + TypeScript (Vercel)"]
+    Vercel --> Render["FastAPI + APScheduler (Render)"]
+    Render --> WarmthOS["WarmthOS Urgency Engine"]
+    Render --> AidSync["AidSync Matching & Transfer Engine"]
+    Render --> DB["Neon PostgreSQL (Prod) / SQLite (Local)"]
+    Render --> Cloudinary["Cloudinary (Private & Public Media)"]
+    Render --> Gemini["Google Gemini AI (Vision & Assistant)"]
+    Render --> OpenMeteo["Open-Meteo Weather API"]
 ```
 
-## Database Design (14 Core Entities)
+## Database Design (Alembic + SQLAlchemy ORM)
 
 ```mermaid
 erDiagram
     USERS ||--o{ DONATIONS : creates
+    USERS ||--o{ REFRESH_TOKENS : holds
+    USERS ||--o{ PASSWORD_RESET_TOKENS : requests
     USERS ||--o| VOLUNTEERS : profile
     ORGANISATIONS ||--o{ USERS : employs
     ORGANISATIONS ||--o{ INVENTORY : holds
@@ -53,43 +49,48 @@ erDiagram
 ```text
 frostlink/
 ├── frontend/               # React + TypeScript + Vite + Tailwind + Leaflet + Recharts
+│   ├── vercel.json         # Vercel SPA & security header config
 │   └── src/
 │       ├── components/     # UI primitives, ReliefMap, ColdWaveSimulator, QRScannerModal
-│       ├── pages/          # LandingPage, AuthPage
+│       ├── pages/          # LandingPage, AuthPage (Login, Register, Reset Password)
 │       ├── dashboards/     # Overview, Donations, Requests, Inventory, Intelligence, Matching, Exchange, Deliveries, Expiry, Analytics, Admin, Settings
 │       ├── layouts/        # Role-filtered DashboardLayout
-│       ├── context/        # AuthContext, ThemeContext
-│       ├── services/       # Typed REST API client
-│       └── types/          # Domain TypeScript interfaces
-├── backend/                # Python FastAPI + SQLAlchemy + Pydantic + Boto3 + Mangum
+│       ├── context/        # AuthContext (JWT access/refresh), ThemeContext
+│       └── services/       # Typed REST API client with automatic refresh rotation
+├── backend/                # Python FastAPI + SQLAlchemy + Alembic + Gemini + Cloudinary + APScheduler
+│   ├── alembic/            # Database schema migrations (PostgreSQL & SQLite)
+│   ├── requirements.txt    # Production Python dependencies
 │   ├── app/
 │   │   ├── routers/        # auth, donations, requests, inventory, matching, transfers, deliveries, intelligence, admin
-│   │   ├── models/         # 14+ ORM tables mirroring DynamoDB entities
+│   │   ├── models/         # SQLAlchemy ORM models
+│   │   ├── repositories/   # Transactional SQLAlchemyStore & atomic locking
 │   │   ├── schemas/        # Pydantic v2 validation schemas
 │   │   ├── algorithms/     # WarmthOS urgency engine & AidSync matching/transfer engines
-│   │   ├── middleware/     # JWT/Cognito RBAC & sliding-window rate limiter
-│   │   ├── integrations/   # Open-Meteo, Bedrock, Rekognition, S3, SNS, DynamoDB
-│   │   ├── services/       # QR HMAC service, expiry scanner, audit logger, demo seeder
-│   │   └── config/         # Settings, DB session, CloudWatch-ready logging
+│   │   ├── middleware/     # JWT access/refresh RBAC & rate limiting
+│   │   ├── integrations/   # Google Gemini AI, Cloudinary storage, Open-Meteo weather
+│   │   └── services/       # QR HMAC verification, expiry scanner, APScheduler jobs, audit logger, seeder
 │   └── tests/              # End-to-end pytest suite
-├── infrastructure/         # AWS SAM template.yaml & EventBridge scheduled lambda
-├── scripts/                # Standalone database seed script
-└── docs/                   # AWS deployment/cost guide & 3-minute hackathon demo script
+├── scripts/                # seed_db.py, seed_production_admin.py, migrate_sqlite_to_postgres.py
+├── docs/                   # Vercel/Render/Neon deployment guide & 3-minute demo script
+├── archive/aws/            # Archived AWS SAM/Cognito/DynamoDB configs for future reference
+├── render.yaml             # Render backend deployment blueprint
+└── .env.example            # Environment variable template
 ```
 
 ---
 
-## Local Setup Instructions (`DEMO_MODE=true`)
+## Local Setup Instructions
 
 ### 1. Backend Setup
 ```bash
 cd frostlink/backend
 uv venv
 uv pip install -e ".[dev]"
-.venv\Scripts\uvicorn app.main:app --reload --port 8000
+.\.venv\Scripts\alembic.exe upgrade head
+.\.venv\Scripts\uvicorn.exe app.main:app --reload --port 8000
 ```
 - API Docs (Swagger UI): `http://localhost:8000/docs`
-- Optional manual re-seed: `python ../scripts/seed_db.py`
+- Optional manual re-seed: `.\.venv\Scripts\python.exe ..\scripts\seed_db.py`
 
 ### 2. Frontend Setup
 ```bash
@@ -102,28 +103,26 @@ npm run dev
 ### 3. Running Tests
 ```bash
 cd frostlink/backend
-.venv\Scripts\pytest.exe -v
+.\.venv\Scripts\pytest.exe -v
 ```
-Tests verify WarmthOS urgency weights, RBAC enforcement, safety stock protection, atomic reservation against negative inventory, the full Area A/B/C workflow, and QR replay rejection.
 
 ---
 
 ## Demo Login Credentials (All 5 Roles)
 
-All seeded demo accounts use password **`FrostDemo123!`** (and one-click login buttons on `/auth`):
+All seeded demo accounts use password **`FrostDemo123!`** (plus one-click login buttons on `/auth`):
 
 | Role | Email | Focus |
 |---|---|---|
-| **Donor** | `donor@frostlink.demo` | Create donations, AI photo classification, anonymized delivery confirmation |
+| **Donor** | `donor@frostlink.demo` | Create donations, Gemini photo classification, anonymized delivery confirmation |
 | **NGO (Area A)** | `ngo.areaa@frostlink.demo` | Verify requests, simulate cold wave, receive inter-NGO transfers |
 | **NGO (Area C Hub)** | `ngo.areac@frostlink.demo` | Manage 400-blanket hub, approve 150-unit transfer preserving 250 safety stock |
 | **Beneficiary / Shelter** | `shelter@frostlink.demo` | Submit winter relief requests, confirm QR deliveries |
 | **Volunteer** | `volunteer@frostlink.demo` | Accept routes, upload delivery evidence, scan QR tokens |
-| **Administrator** | `admin@frostlink.demo` | Manage users/orgs, review complaints, inspect audit logs, reset demo |
+| **Administrator** | `admin@frostlink.demo` | Approve NGOs, manage users/orgs, review complaints, inspect audit logs |
 
 ---
 
-## Documentation & AWS Deployment
-- [AWS Deployment, IAM Permissions & Cost Estimate](docs/AWS_DEPLOYMENT_AND_COSTS.md)
+## Deployment Documentation
+- [Vercel, Render, Neon PostgreSQL, Cloudinary & Gemini Guide](docs/DEPLOYMENT_VERCEL_RENDER_NEON.md)
 - [3-Minute Hackathon Demo Script](docs/DEMO_SCRIPT.md)
-- [AWS SAM Infrastructure Template](infrastructure/template.yaml)
