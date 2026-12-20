@@ -107,9 +107,12 @@ def _scheduled_job_tick() -> None:
 
 
 def start_scheduler() -> None:
-    """Start APScheduler with single-instance coalescing if enabled."""
+    """Start APScheduler with single-instance coalescing in non-serverless environments."""
     global _scheduler
     settings = get_settings()
+    if settings.is_vercel:
+        logger.info("APScheduler disabled in Vercel serverless environment; scheduled checks run via Vercel Cron.")
+        return
     if not settings.scheduler_enabled:
         return
     if _scheduler and _scheduler.running:

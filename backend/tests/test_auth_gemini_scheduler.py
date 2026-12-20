@@ -43,10 +43,46 @@ def client(tmp_path: Path):
 
 
 def test_postgres_url_normalization():
+    from app.config.settings import clean_database_url, redact_database_url
+
     s1 = Settings(database_url="postgres://user:pass@ep-cool.neon.tech/neondb?sslmode=require")
     assert s1.normalized_database_url.startswith("postgresql+psycopg://")
     s2 = Settings(database_url="postgresql://user:pass@ep-cool.neon.tech/neondb")
     assert s2.normalized_database_url.startswith("postgresql+psycopg://")
+
+    # Pasted Neon CLI / quoted / KEY=VALUE variants
+    assert clean_database_url("psql 'postgresql://u:p@host/db?sslmode=require'") == "postgresql+psycopg://u:p@host/db?sslmode=require"
+    assert clean_database_url('  "postgres://u:p@host/db"  ') == "postgresql+psycopg://u:p@host/db"
+    assert clean_database_url("DATABASE_URL=postgresql://u:p@host/db") == "postgresql+psycopg://u:p@host/db"
+
+    redacted = redact_database_url("postgresql+psycopg://myuser:supersecret@ep-host/neondb")
+    assert "supersecret" not in redacted
+    assert "***:***" in redacted
+
+
+def test_invalid_database_url_does_not_crash_app_or_health(monkeypatch):
+    from app.config import database as db_mod
+
+    monkeypatch.setenv("DATABASE_URL", "not-a-valid-db-url")
+    monkeypatch.setenv("VERCEL", "1")
+    get_settings.cache_clear()
+    db_mod.init_database_engine()
+    try:
+        assert db_mod.engine is None
+        assert db_mod.db_init_error is not None
+        app = create_app()
+        with TestClient(app) as c:
+            h = c.get("/health")
+            assert h.status_code == 200
+            body = h.json()
+            assert body["status"] == "degraded"
+            assert body["database_connected"] is False
+            assert "not-a-valid-db-url" not in (body["database_error"] or "")
+    finally:
+        monkeypatch.delenv("DATABASE_URL", raising=False)
+        monkeypatch.delenv("VERCEL", raising=False)
+        get_settings.cache_clear()
+        db_mod.init_database_engine()
 
 
 def test_refresh_token_rotation_and_logout(client: TestClient):
@@ -166,3 +202,44 @@ def test_scheduler_deduplication_lock(client: TestClient):
         store.release_job_lock("frostlink_periodic_monitor", "success")
     finally:
         store.close()
+
+
+def test_vercel_entrypoint_scheduler_disabled_and_cron_secret(client: TestClient, monkeypatch):
+    from api.index import app as vercel_app
+    from app.services.scheduler_service import start_scheduler
+
+    assert vercel_app.title == "FrostLink API"
+
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.setenv("CRON_SECRET", "vercel-cron-super-secret")
+    get_settings.cache_clear()
+    try:
+        assert get_settings().is_vercel is True
+        start_scheduler()  # Should cleanly skip starting APScheduler in serverless mode
+
+        # Unauthenticated cron call must be rejected
+        assert client.get("/api/v1/intelligence/run-scheduled-checks").status_code == 403
+        # Wrong bearer secret must be rejected
+        assert (
+            client.get(
+                "/api/v1/intelligence/run-scheduled-checks",
+                headers={"Authorization": "Bearer wrong-secret"},
+            ).status_code
+            == 403
+        )
+        # Valid Vercel Cron Bearer CRON_SECRET succeeds via GET
+        ok = client.get(
+            "/api/v1/intelligence/run-scheduled-checks",
+            headers={"Authorization": "Bearer vercel-cron-super-secret"},
+        )
+        assert ok.status_code == 200
+        assert "expiring_soon_count" in ok.json()
+
+        health = client.get("/health").json()
+        assert health["runtime"] == "vercel-serverless"
+        assert health["database_connected"] is True
+        assert health["scheduler_mode"] == "vercel-cron"
+    finally:
+        monkeypatch.delenv("VERCEL", raising=False)
+        monkeypatch.delenv("CRON_SECRET", raising=False)
+        get_settings.cache_clear()

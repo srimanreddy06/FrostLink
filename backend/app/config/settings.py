@@ -1,12 +1,47 @@
-"""Application configuration loaded from environment variables (PostgreSQL / SQLite, Gemini, Cloudinary)."""
+"""Application configuration loaded from environment variables (PostgreSQL / SQLite, Gemini, Cloudinary, Vercel)."""
 
 from functools import lru_cache
+import os
+import re
 from typing import List
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+def clean_database_url(raw_url: str) -> str:
+    """Sanitize pasted database URLs (strip quotes, 'psql ' prefix, 'DATABASE_URL=' prefix) and normalize driver."""
+    url = (raw_url or "").strip()
+    if not url:
+        return ""
+
+    # Strip accidental KEY=VALUE paste
+    if url.startswith("DATABASE_URL="):
+        url = url[len("DATABASE_URL=") :].strip()
+
+    # Strip accidental Neon CLI snippet prefix: psql 'postgresql://...'
+    if re.match(r"^psql\s+", url, flags=re.IGNORECASE):
+        url = re.sub(r"^psql\s+", "", url, flags=re.IGNORECASE).strip()
+
+    # Strip matching surrounding single or double quotes
+    while len(url) >= 2 and ((url[0] == "'" and url[-1] == "'") or (url[0] == '"' and url[-1] == '"')):
+        url = url[1:-1].strip()
+
+    if url.startswith("postgres://"):
+        url = "postgresql+psycopg://" + url[len("postgres://") :]
+    elif url.startswith("postgresql://") and "+psycopg" not in url:
+        url = "postgresql+psycopg://" + url[len("postgresql://") :]
+
+    return url
+
+
+def redact_database_url(url: str) -> str:
+    """Mask user/password credentials in database URLs before logging."""
+    if not url:
+        return "<empty>"
+    return re.sub(r"://([^:@/]+):([^@/]+)@", r"://***:***@", url)
+
+
 class Settings(BaseSettings):
-    """Central configuration for FrostLink supporting SQLite local dev and PostgreSQL production."""
+    """Central configuration for FrostLink supporting SQLite local dev and Neon PostgreSQL on Vercel."""
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -53,10 +88,15 @@ class Settings(BaseSettings):
     cloudinary_api_secret: str = ""
     local_upload_dir: str = "./uploads"
 
-    # Background Scheduler (APScheduler local / persistent lock in production)
+    # Background Scheduler & Vercel Cron
     scheduler_enabled: bool = True
     scheduler_interval_minutes: int = 60
     scheduler_secret: str = ""
+    cron_secret: str = ""
+
+    @property
+    def is_vercel(self) -> bool:
+        return os.environ.get("VERCEL") == "1" or bool(os.environ.get("VERCEL_ENV"))
 
     @property
     def cors_origin_list(self) -> List[str]:
@@ -64,12 +104,10 @@ class Settings(BaseSettings):
 
     @property
     def normalized_database_url(self) -> str:
-        url = self.database_url.strip()
-        if url.startswith("postgres://"):
-            return "postgresql+psycopg://" + url[len("postgres://") :]
-        if url.startswith("postgresql://") and "+psycopg" not in url:
-            return "postgresql+psycopg://" + url[len("postgresql://") :]
-        return url
+        cleaned = clean_database_url(self.database_url)
+        if not cleaned and not self.is_vercel:
+            return "sqlite:///./frostlink_demo.db"
+        return cleaned
 
 
 @lru_cache

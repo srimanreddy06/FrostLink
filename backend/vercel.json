@@ -1,0 +1,9 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "crons": [
+    {
+      "path": "/api/v1/intelligence/run-scheduled-checks",
+      "schedule": "0 * * * *"
+    }
+  ]
+}

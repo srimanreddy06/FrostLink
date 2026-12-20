@@ -10,14 +10,14 @@ FrostLink is a full-stack, weather-aware humanitarian resource distribution plat
 
 ```mermaid
 flowchart LR
-    User["Donors / NGOs / Shelters / Volunteers / Admins"] --> Vercel["React + Vite + TypeScript (Vercel)"]
-    Vercel --> Render["FastAPI + APScheduler (Render)"]
-    Render --> WarmthOS["WarmthOS Urgency Engine"]
-    Render --> AidSync["AidSync Matching & Transfer Engine"]
-    Render --> DB["Neon PostgreSQL (Prod) / SQLite (Local)"]
-    Render --> Cloudinary["Cloudinary (Private & Public Media)"]
-    Render --> Gemini["Google Gemini AI (Vision & Assistant)"]
-    Render --> OpenMeteo["Open-Meteo Weather API"]
+    User["Donors / NGOs / Shelters / Volunteers / Admins"] --> VercelWeb["React + Vite + TypeScript (Vercel)"]
+    VercelWeb --> VercelAPI["FastAPI Python Functions + Vercel Cron (Vercel)"]
+    VercelAPI --> WarmthOS["WarmthOS Urgency Engine"]
+    VercelAPI --> AidSync["AidSync Matching & Transfer Engine"]
+    VercelAPI --> DB["Neon PostgreSQL (Prod) / SQLite (Local)"]
+    VercelAPI --> Cloudinary["Cloudinary (Private & Public Media)"]
+    VercelAPI --> Gemini["Google Gemini AI (Vision & Assistant)"]
+    VercelAPI --> OpenMeteo["Open-Meteo Weather API"]
 ```
 
 ## Database Design (Alembic + SQLAlchemy ORM)
@@ -57,7 +57,9 @@ frostlink/
 │       ├── layouts/        # Role-filtered DashboardLayout
 │       ├── context/        # AuthContext (JWT access/refresh), ThemeContext
 │       └── services/       # Typed REST API client with automatic refresh rotation
-├── backend/                # Python FastAPI + SQLAlchemy + Alembic + Gemini + Cloudinary + APScheduler
+├── backend/                # Python FastAPI + SQLAlchemy + Alembic + Gemini + Cloudinary
+│   ├── api/index.py        # Vercel Python Serverless Function entrypoint
+│   ├── vercel.json         # Vercel API routing + hourly Vercel Cron
 │   ├── alembic/            # Database schema migrations (PostgreSQL & SQLite)
 │   ├── requirements.txt    # Production Python dependencies
 │   ├── app/
@@ -71,9 +73,8 @@ frostlink/
 │   │   └── services/       # QR HMAC verification, expiry scanner, APScheduler jobs, audit logger, seeder
 │   └── tests/              # End-to-end pytest suite
 ├── scripts/                # seed_db.py, seed_production_admin.py, migrate_sqlite_to_postgres.py
-├── docs/                   # Vercel/Render/Neon deployment guide & 3-minute demo script
-├── archive/aws/            # Archived AWS SAM/Cognito/DynamoDB configs for future reference
-├── render.yaml             # Render backend deployment blueprint
+├── docs/                   # Vercel/Neon deployment guide & 3-minute demo script
+├── archive/                # Archived AWS & Render configs for future reference
 └── .env.example            # Environment variable template
 ```
 
@@ -124,5 +125,5 @@ All seeded demo accounts use password **`FrostDemo123!`** (plus one-click login 
 ---
 
 ## Deployment Documentation
-- [Vercel, Render, Neon PostgreSQL, Cloudinary & Gemini Guide](docs/DEPLOYMENT_VERCEL_RENDER_NEON.md)
+- [Vercel Full-Stack, Neon PostgreSQL, Cloudinary & Gemini Guide](docs/DEPLOYMENT_VERCEL_NEON.md)
 - [3-Minute Hackathon Demo Script](docs/DEMO_SCRIPT.md)

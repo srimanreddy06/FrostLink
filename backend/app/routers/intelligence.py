@@ -1,5 +1,6 @@
 """Intelligence Center, Weather, AI Relief Assistant, Analytics, and Notifications endpoints."""
 
+import hmac
 from typing import Any, Dict, Optional
 from fastapi import APIRouter, Depends, Header, HTTPException, status
 
@@ -269,16 +270,26 @@ def toggle_emergency_mode(
     return val
 
 
-@router.post("/intelligence/run-scheduled-checks")
+@router.api_route("/intelligence/run-scheduled-checks", methods=["GET", "POST"])
 def trigger_scheduled_checks(
+    authorization: Optional[str] = Header(default=None),
     x_scheduler_secret: Optional[str] = Header(default=None),
     current_user: Optional[Dict[str, Any]] = Depends(get_optional_user),
     store: FrostLinkStore = Depends(get_store),
 ):
-    """Trigger scheduled weather, shortage, expiry, and delivery checks (Admin or X-Scheduler-Secret)."""
+    """Trigger scheduled weather, shortage, expiry, and delivery checks (Vercel Cron Bearer CRON_SECRET, X-Scheduler-Secret, or Admin)."""
     settings = get_settings()
-    authorized_secret = bool(settings.scheduler_secret and x_scheduler_secret == settings.scheduler_secret)
+    bearer_token = authorization[7:].strip() if authorization and authorization.startswith("Bearer ") else None
+
+    expected_secrets = [s for s in (settings.cron_secret, settings.scheduler_secret) if s]
+    authorized_bearer = bool(bearer_token and any(hmac.compare_digest(bearer_token, s) for s in expected_secrets))
+    authorized_header = bool(
+        x_scheduler_secret
+        and settings.scheduler_secret
+        and hmac.compare_digest(x_scheduler_secret, settings.scheduler_secret)
+    )
     authorized_admin = bool(current_user and current_user.get("role") == "admin")
-    if not (authorized_secret or authorized_admin):
+
+    if not (authorized_bearer or authorized_header or authorized_admin):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Scheduler authorization required.")
     return run_all_scheduled_checks(store)

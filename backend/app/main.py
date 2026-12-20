@@ -1,14 +1,15 @@
-"""FrostLink FastAPI application entrypoint (PostgreSQL/SQLite, JWT, Gemini, Cloudinary, APScheduler)."""
+"""FrostLink FastAPI application entrypoint (Vercel Python / Uvicorn, Neon PostgreSQL / SQLite, Gemini, Cloudinary)."""
 
 from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import text
 
-from app.config.database import Base, SessionLocal, engine
+from app.config import database as db_mod
 from app.config.logging_config import logger
-from app.config.settings import get_settings
+from app.config.settings import get_settings, redact_database_url
 from app.middleware.rate_limiter import RateLimitMiddleware
 from app.routers import admin, auth, deliveries, donations, intelligence, inventory, matching, requests, transfers
 from app.services.scheduler_service import start_scheduler, stop_scheduler
@@ -18,12 +19,19 @@ from app.services.seed_service import seed_demo_data
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     settings = get_settings()
-    db_kind = "sqlite" if settings.normalized_database_url.startswith("sqlite") else "postgresql"
-    logger.info("Starting FrostLink API | DEMO_MODE=%s | DB=%s", settings.demo_mode, db_kind)
+    db_url = settings.normalized_database_url
+    db_kind = "sqlite" if db_url.startswith("sqlite") else ("postgresql" if db_url else "unconfigured")
+    logger.info(
+        "Starting FrostLink API | DEMO_MODE=%s | DB=%s | TARGET=%s | VERCEL=%s",
+        settings.demo_mode,
+        db_kind,
+        redact_database_url(db_url),
+        settings.is_vercel,
+    )
 
-    Base.metadata.create_all(bind=engine)
-    if settings.demo_mode:
-        db = SessionLocal()
+    if settings.demo_mode and not settings.is_vercel and db_mod.engine is not None and db_mod.SessionLocal is not None:
+        db_mod.Base.metadata.create_all(bind=db_mod.engine)
+        db = db_mod.SessionLocal()
         try:
             seeded = seed_demo_data(db, force_reset=False)
             if seeded:
@@ -66,23 +74,50 @@ def create_app() -> FastAPI:
     app.include_router(intelligence.router, prefix=prefix)
     app.include_router(admin.router, prefix=prefix)
 
-    # Serve local dev uploads when Cloudinary is not configured in DEMO_MODE
-    if settings.demo_mode:
+    # Serve local dev uploads only in local non-serverless DEMO_MODE
+    if settings.demo_mode and not settings.is_vercel:
         upload_path = Path(settings.local_upload_dir)
         upload_path.mkdir(parents=True, exist_ok=True)
         app.mount("/uploads", StaticFiles(directory=str(upload_path)), name="uploads")
 
-    @app.get("/health", tags=["Health"])
-    def health_check():
-        db_kind = "sqlite" if settings.normalized_database_url.startswith("sqlite") else "postgresql"
+    @app.get("/", tags=["Health"])
+    def root():
         return {
-            "status": "healthy",
             "service": "FrostLink API",
             "version": "2.0.0",
+            "health": "/health",
+            "docs": "/docs",
+        }
+
+    @app.get("/health", tags=["Health"])
+    def health_check():
+        db_url = settings.normalized_database_url
+        db_kind = "sqlite" if db_url.startswith("sqlite") else ("postgresql" if db_url else "unconfigured")
+        db_connected = False
+        db_error = db_mod.db_init_error
+
+        if db_mod.engine is not None:
+            try:
+                with db_mod.engine.connect() as conn:
+                    conn.execute(text("SELECT 1"))
+                db_connected = True
+                db_error = None
+            except Exception as exc:
+                db_error = f"Database connectivity check failed ({type(exc).__name__})."
+                logger.warning("Health check database ping failed: %s", type(exc).__name__)
+
+        return {
+            "status": "healthy" if db_connected else "degraded",
+            "service": "FrostLink API",
+            "version": "2.0.0",
+            "runtime": "vercel-serverless" if settings.is_vercel else "uvicorn",
             "demo_mode": settings.demo_mode,
             "database_backend": db_kind,
+            "database_connected": db_connected,
+            "database_error": db_error,
+            "scheduler_mode": "vercel-cron" if settings.is_vercel else ("apscheduler" if settings.scheduler_enabled else "disabled"),
             "ai_provider": "google-gemini" if settings.gemini_api_key else "demo-local",
-            "storage_provider": "cloudinary" if settings.cloudinary_cloud_name else "local",
+            "storage_provider": "cloudinary" if (settings.cloudinary_cloud_name and settings.cloudinary_api_key and settings.cloudinary_api_secret) else "local",
         }
 
     return app
